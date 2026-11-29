@@ -1,0 +1,11 @@
+[project]
+name = "video"
+version = "0.1.0"
+description = "Neiroslop video library"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "cherrypy>=18.10,<19",
+    "locasticsearch>=0.0.3",
+    "pyyaml>=6.0.4",
+]

@@ -1,0 +1,46 @@
+# Paths are relative to this YAML file unless absolute.
+media_roots:
+  - /srv/media/movies
+  - /srv/media/shows
+data_dir: ./app-data
+
+# Start on loopback. For LAN access set host to the server's LAN IP and
+# restrict access to your subnet using the firewall. Do not port-forward.
+host: 127.0.0.1
+port: 8080
+# Optional extra Host names, e.g. [videos.local]. LAN IP addresses can be used directly.
+allowed_hosts: []
+auto_next: true
+
+# Named queries are shared by browsers and can be edited from the sidebar.
+saved_searches: {}
+# Example: saved_searches: {'Direct HD': '1080p -transcoding'}
+
+transcoding:
+  # Direct play stays the default. Enable the manual Playback conversion control.
+  enabled: false
+  h264_encoder: nvenc # or software; startup failures fall back to software H.264
+  video_bitrate_kbps: 5000
+  cache_limit_mib: 4096
+  idle_seconds: 90
+
+enrichment:
+  # Makes the manual "Enrich catalog" action available. Both APIs are keyless.
+  enabled: false
+  user_agent: 'LocalVideoCatalog/1.0' # Set an identifying contact if you enable lookups.
+
+# Optional alternate filename titles that refer to the same show.
+series_aliases:
+
+# Override a parsed title, filename stem, or full basename (most specific wins).
+title_overrides:
+
+# Keep these groups in Series even when fewer than four entries are present.
+always_series:
+
+# Optional explicit group membership and playback order by exact basename.
+# Filenames used here should be unique across your media roots.
+series_orders: {}
+# Example:
+# series_orders:
+#   My Collection: ['Part Two.mp4', 'Part One.mp4']

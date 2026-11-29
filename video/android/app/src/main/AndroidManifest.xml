@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="@string/app_name" android:icon="@drawable/ic_library" android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="true">
+        <activity android:name=".LibraryActivity" android:exported="true" android:label="@string/library_name"
+            android:enableOnBackInvokedCallback="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboardHidden|orientation|screenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".LibraryPlayerActivity" android:exported="false"
+            android:configChanges="keyboardHidden|orientation|screenSize" />
+        <!-- Browser playback must not become the screen shown by the app launcher. -->
+        <activity android:name=".PlayerActivity" android:exported="true" android:launchMode="singleTop"
+            android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"
+            android:configChanges="keyboardHidden|orientation|screenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="videolib" android:host="play" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

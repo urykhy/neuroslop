@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">Video Library Companion</string>
+    <string name="library_name">Local Video Library</string>
+    <string name="server">Server</string>
+    <string name="server_help">Enter the library address on your Wi-Fi network. Use this app only with a server you trust.</string>
+    <string name="server_example">http://192.168.1.50:8080</string>
+    <string name="bad_server">Enter an HTTP or HTTPS address with no path, for example http://192.168.1.50:8080</string>
+    <string name="connect">Connect</string>
+    <string name="retry_library">Retry connection</string>
+    <string name="open_library_error">Could not open %1$s. Check the server address and Wi-Fi, then try again.</string>
+    <string name="update_webview">Update Android System WebView (or Chrome if it provides WebView on your device), then try again.</string>
+    <string name="open_from_browser">Open a video in the library website, then tap External playback → Open in Library Companion.</string>
+    <string name="confirm_library">Play from this library?\n%1$s</string>
+    <string name="connect_and_play">Connect and play</string>
+    <string name="open_library">Open library</string>
+    <string name="invalid_link">This is not a valid video library link.</string>
+    <string name="loading_library">Loading from %1$s…</string>
+    <string name="load_error">Could not open the video. Check the library address and Wi-Fi.\n%1$s</string>
+    <string name="playback_error">Could not play the original file (%1$s). This phone may not support its format or codec.</string>
+    <string name="no_video_track">This phone could not select a video track. Playback was stopped instead of playing audio only.</string>
+    <string name="no_video_picture">The player did not display a picture. Playback was stopped instead of playing audio only.</string>
+    <string name="choose_release">Choose another version</string>
+    <string name="retry_video">Retry video</string>
+    <string name="completion_error">Could not report completion to the library.</string>
+    <string name="position_error">Could not save your position to the library.</string>
+    <string name="retry_completion">Retry saving completion</string>
+</resources>

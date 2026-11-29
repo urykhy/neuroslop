@@ -1,0 +1,84 @@
+# Local Video Library
+
+A passwordless video browser for a trusted LAN. CherryPy serves the Svelte frontend, the catalog API, and original video files. Locasticsearch creates a local SQLite FTS index; one SQLite database also stores favorites, shared playback state, and cached metadata and subtitles. No separate database service is required.
+
+## Run on Debian 13
+
+```sh
+sudo apt install python3 ffmpeg ca-certificates
+# Install python3-venv too if you use Debian's python3 -m venv to create the environment.
+
+# Use the project's existing .venv and locked dependencies.
+uv sync --locked --python /usr/bin/python3.13
+
+# Frontend build only: use Node 24 LTS (or Node 22.12+ on the 22.x line) and npm.
+cd frontend
+npm ci
+npm run build
+cd ..
+
+cp config.example.yaml config.yaml
+# Edit media_roots, data_dir and host in config.yaml before starting.
+.venv/bin/python main.py --config config.yaml
+```
+
+If `.venv` came from a different machine and its Python symlink is broken, repair its interpreter link or recreate that environment with `uv venv --python /usr/bin/python3.13`, then run `uv sync` again. Node and npm are not needed to serve the built frontend.
+
+Open <http://127.0.0.1:8080> for a local test. For LAN access, set `host` to the Debian server's LAN IP, and open `http://<server-lan-ip>:8080` from another device. If using a DNS or mDNS name, list it in `allowed_hosts`. As there are no accounts, anyone who can connect can watch, change favorites/resume state, and start enabled jobs. Use a firewall to restrict the port to your trusted subnet; don't port-forward it or expose it to the internet. Run CherryPy as a non-root user with read-only access to media and write access to `data_dir`. A read-only media mount also prevents filesystem-level access-time updates.
+
+## Catalog and playback
+
+- **Scan library** walks the configured roots only on request and uses `ffprobe` to read video quality and codecs. Out-of-root symlinks are skipped; symlink and hard-link aliases within the roots are indexed as one file. Byte-identical copies with different filesystem identities are not deduplicated. A temporarily unavailable root does not erase its catalog entries. After upgrading, scan once to populate the **Quality** and **Playback** columns.
+- Search uses Locasticsearch full-text matching on filenames, all `/`-separated path components (including aliases), and catalog metadata. Quality searches accept terms such as `1080p`, `1920x1080`, `hevc`, and `x265`; combine them with folder terms, for example `TV/Science Fiction 1080p`. The catalog shows the source directory in small gray text below each title. The playback pane displays the selected file's path relative to its media root.
+- Prefix a term with `-` to exclude matches. For example, `1080p -dubbed -trailers` hides results matching either excluded term, and `-trailers` works on its own. This matches the same fields and prefixes as ordinary search; `-transcoding` still limits results to likely direct play.
+- For generic filenames such as `Part 1.avi` or `VTS_01_0.VOB`, scans look for a meaningful enclosing folder below the media root, skipping DVD, season, and other recognized structural names. `title_overrides` in YAML maps parsed titles, stems, or basenames to exact display titles. The scanner automatically decodes strongly marked Russian transliteration (for example, `Istorija rycarja` → `История рыцаря`) and leaves ambiguous Latin titles alone. Concatenated Cyrillic titles such as `ИмПокоряетсяНебо` display as `Им покоряется небо`. A named Cyrillic folder also supplies the title for number-only episodes like `ЭскадронГусарЛетучих/01.avi`. A numbered filename can use a matching folder title, as in `Ocean Life/Ocean.Life.03.mkv` or `НеудобныйЧеловек/Neudobnyi.chelovek.1.avi`. Without a matching folder title, siblings that share a title and include both parts 1 and 2 establish a sequence. Number-only files can establish the same sequence inside a named subfolder. Use an override for ambiguous titles or exact spelling and capitalization. If upgrading an older YAML file, remove the `russian_translit` list and move any names that still need a correction to `title_overrides`. Restart and rescan after changing these settings.
+- Filenames with explicit `Part I`, `Episode1`, or `часть 1` markers are ordered by number. Film installments such as *Back to the Future* and *Star Wars* stay together across release years, and the *Lord of the Rings* trilogy is ordered by subtitle. Numbered `Лекция` files use their folder as the series name. Groups with fewer than four entries still play in order.
+- Multiple VOB files in the same `VIDEO_TS` directory use the enclosing film title and queue `VIDEO_TS.VOB` first, then `VTS` files by title set and segment number. This is file playback order, not DVD menu or title navigation.
+- The playback pane shows source video quality, duration when known, each audio track’s codec and language, and playback compatibility on one line.
+- To keep a query, click **+** (Save search) to the right of the search field and give it a name. **Saved searches** are shared across browsers and stored under `saved_searches` in the active YAML configuration. Select a name to run its query in All videos, reuse a name to update it, or click **×** to remove it. To save from the UI, the CherryPy user needs permission to update the YAML file and its directory; otherwise, edit the YAML directly.
+- **Playback** is an estimate from the container, codecs, and the current browser’s advertised support. Firefox marks a default AC-3 audio track as requiring transcoding even if it can display the video without sound. Search `transcoding` for files likely to need conversion, or use `-transcoding` to keep only direct-play candidates and hide uncertain **Check** results. You can combine either with other terms, for example `1080p -transcoding`.
+- **Series** shows groups of at least four distinct playback entries. Shorter groups stay under **Movies** and still play in order, unless their exact series name is listed under `always_series` in YAML. Numbered episodes and parts sort numerically. If filenames are ambiguous or unnumbered, use `series_aliases` or `series_orders` in YAML to specify the group or sequence.
+- Files with the same canonical series, season and episode (or identical episode span) appear as one catalog row with a **versions** badge. Among releases matching the current search and filters, the catalog prefers the furthest unfinished position, then the highest resolution. Auto-next first looks for the same resolution and video codec as the release just played; if there is no match, it uses the usual progress and resolution preference. If versions tie during auto-next, the current folder wins. You can still pick a release manually. Each release has its own Starred and Resume state; timestamps are not transferred between files. For different spellings of a series, such as the Sarah Connor Chronicles examples, merge the `series_aliases` entries from `config.example.yaml` into your config, restart, and click **Scan library**.
+- Explicit spans such as `1x01-02` or `S01E01-E02` are single playback entries covering multiple episodes. Auto-next skips alternate versions and entries that overlap the completed span; after `S01E01–E02`, it goes to `S01E03`, if present. A standalone episode remains selectable manually.
+- **Starred** and **Resume** are shared across browsers. Resume is newest first, and its **Progress** column shows where you left off (for example `12:34` or `1:02:03`). It saves the playback position and last-watched time, not a log of every session. Click or focus and open a relative date to see the exact local date and time. Finishing a video removes it from Resume but keeps the date in video details.
+- Direct play serves original bytes and seeks with HTTP byte ranges. Browser support depends on the container, codecs, and browser build. Optional conversion is described below. WebM (VP8/VP9) is a good baseline for Opera on Linux. H.264 MP4 also works when the browser build and OS provide that decoder. Alternate embedded sound tracks can be selected only if exposed by the browser. Supported embedded text captions and sidecars such as `Movie.en.srt` are converted to WebVTT and cached internally; image-based subtitles are not converted. If the browser blocks autoplay, click **Play next**. If the next file is unsupported, playback stops with a reason.
+- Under **External playback**, tap **Open in Android player** on Android. This requires a browser that supports Android intent links (such as Chrome) and an installed player that accepts network video URLs. If nothing opens, copy **Original video URL** and paste it into a player such as VLC via **Open Network Stream**. The device must be able to reach the library on the LAN. This plays the original file, not a converted stream, and does not use or update the library’s Resume or auto-next.
+- **Enrich catalog** is a separate manual background action. Enable it in YAML and configure an identifying `user_agent` before using it. It queries [Wikidata](https://www.wikidata.org/wiki/Wikidata:Data_access) for movies and [TVmaze](https://www.tvmaze.com/api) for shows, using title and year where relevant, not filenames or paths. Both endpoints are keyless. Lookups are cached, respect provider backoff, and start at most once every five seconds in total. Ambiguous results are ignored. Scanning and playback work without enrichment or internet access.
+
+## Android app
+
+**Local Video Library** opens directly from the Android launcher. On first launch, enter the server’s LAN address (for example `http://192.168.1.50:8080`). The app remembers it; tap **Server** to change it. The catalog runs the same frontend as the website in the app’s built-in Android System WebView, so search, saved searches, Starred, and Resume look and work the same without opening Firefox or Chrome. The Debian server must serve the current frontend build, and the phone must be able to reach it over the trusted LAN.
+
+Select a video and tap **Play video** or **Resume video**. Playback uses Android Media3 on Android 8.0 (API 26) and newer, not the WebView video player. Tap the video to show the controls, then tap **Fullscreen**. Tap the fullscreen icon again or press Android **Back** to return to the normal player without interrupting playback. The app reads the saved position, reports progress every ten seconds and on pause or exit, and uses the server’s episode order and `auto_next` setting. It plays original files and does not use browser conversion or play in the background. Codec support depends on the phone.
+
+If the Android player cannot select a video track or fails to display a picture, it stops instead of continuing with sound only. **Choose another version** is available when the library has alternate releases. The selected release uses its own saved position.
+
+On Debian 13, use OpenJDK 21 (`openjdk-21-jdk-headless`) and [Google's Android command-line tools](https://developer.android.com/studio#command-tools). Install `platforms;android-36` and `build-tools;36.0.0` with `sdkmanager`; `platform-tools` provides `adb`. From the repository root:
+
+```sh
+export ANDROID_HOME="$HOME/Android/Sdk"  # adjust if installed elsewhere
+cd android
+./gradlew assembleDebug testDebugUnitTest
+"$ANDROID_HOME/platform-tools/adb" install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+To verify the setup, pause in the app and check **Resume** in the catalog or in a browser; then finish an episode and check that the next one opens when `auto_next` is enabled. You can still open videos from Firefox or Chrome with **External playback → Open in Library Companion**. After you confirm the server with **Connect and play**, the app remembers that address and loads its catalog the next time you open it. You can also tap **Open library** directly in the player. If Firefox won't open the app, go to **Settings → Open links in apps** and choose **Ask before opening** or **Always**. **Open in Android player** remains available for VLC or another installed player, without shared progress.
+
+## Optional on-demand conversion
+
+Enable `transcoding.enabled: true` in `config.yaml`, restart CherryPy, then open the video's **Playback conversion** panel. Pick a source audio track and an output format, and click **Play with conversion**. Normal playback still tries the original first. Conversion starts at the current or saved source position and never changes the original.
+
+- **H.264 / AAC (HLS):** FFmpeg decodes the source on the CPU and uses `h264_nvenc` by default. On Debian with the NVIDIA driver already installed, `ffmpeg` and `libnvidia-encode1` are sufficient for NVENC; no CUDA Toolkit is required. The hardware encoder needs to work for the CherryPy user. If it cannot start, the app retries with `libx264`; you can also set `h264_encoder: software` explicitly. HLS requires a browser with H.264/AAC support.
+- **VP8 / Opus (WebM):** Software fallback for clients that cannot decode H.264, such as some Opera builds. Output is capped at 720p (HLS at 1080p) and audio is stereo in both profiles.
+- HLS can seek within already converted segments. **Jump to source time** starts a new conversion at any source position; use it for WebM seeking or to go beyond the current HLS buffer. **Restart with these settings** applies a different audio track or output format at the current source time. Resume and subtitle timestamps are kept relative to the original file.
+- The server runs one conversion session at a time. Temporary segments live under `data_dir`, with a configurable cache limit and idle expiry. **Stop conversion** releases the session; leaving the video or closing the server also cleans it up. If the server is killed without cleanup, remove leftover `conversion-*` directories from `data_dir` while it is stopped.
+
+## Verification
+
+After building the frontend, run:
+
+```sh
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+The HTTP tests generate a temporary media file with `ffmpeg`. The optional `tests/browser-smoke.cjs` test uses Playwright (not a production dependency). Install Playwright in a separate test directory, install its Chromium and Firefox browsers, then set `PLAYWRIGHT_MODULE` to the absolute path to its `node_modules/playwright` directory and run `node tests/browser-smoke.cjs`. To check an installed Opera executable, run `BROWSER_MEDIA=webm BROWSER_EXECUTABLE=/path/to/opera node tests/browser-smoke.cjs chromium`. To check binding to an alternate local interface, set `BROWSER_HOST` to its IPv4 address. Set `BROWSER_CONVERSION=1` to also test playback during conversion, audio selection, timestamp jumps, and stopping. For deployment verification, open the configured LAN URL on a second device and play a representative file.
