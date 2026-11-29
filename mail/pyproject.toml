@@ -1,0 +1,14 @@
+[project]
+name = "mail-ui"
+version = "0.1.1"
+description = "Neuroslop Mail"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "cherrypy>=18.10.0",
+    "imapclient>=4.3.0",
+    "locasticsearch>=0.0.3",
+    "pytesseract>=0.3.13",
+    "pywebview>=6.2.1",
+    "pyyaml>=6.0.4",
+]

@@ -1,0 +1,52 @@
+.editor-dialog header { gap: 10px; }
+.editor-dialog form { gap: 10px; }
+.editor-dialog label { gap: 5px; font-size: 12px; font-weight: 650; }
+.editor-dialog input,
+.editor-dialog textarea {
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--mist);
+  font-size: 14px;
+  font-weight: 400;
+}
+.editor-dialog textarea { line-height: 1.5; }
+.editor-dialog :is(input, textarea):hover:not(:disabled) { border-color: #a78bfa; }
+.editor-dialog :is(input, textarea):focus { border-color: var(--accent); background: var(--surface); }
+.editor-dialog input[type='file'] {
+  padding: 5px;
+  border-style: dashed;
+  color: var(--muted);
+  font-size: 12px;
+}
+.editor-dialog input::file-selector-button {
+  margin-inline-end: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--accent-hover);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.editor-dialog input::file-selector-button:hover { background: var(--accent-tint); }
+.editor-dialog footer {
+  align-items: center;
+  flex-wrap: wrap;
+  margin-block-start: 3px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--border);
+}
+.editor-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 34px;
+  padding: 6px 13px;
+  font-size: 13px;
+}
+.editor-primary.destructive { background: #be123c; }
+.editor-primary.destructive:hover:not(:disabled) { background: #9f1239; }
+.compose-window .compose-address-tools { align-self: flex-end; margin-block-end: 2px; }

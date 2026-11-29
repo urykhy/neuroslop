@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+appdir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+app="$appdir/usr/share/mailbox"
+if [ "$#" -eq 1 ] && [ "$1" = '--example-config' ]; then
+    exec cat -- "$app/config.example.yaml"
+fi
+python=/usr/bin/python3.13
+if [ ! -x "$python" ]; then
+    printf '%s\n' 'Mailbox AppImage requires Debian Python 3.13 and the GTK/WebKit system libraries. See README.md.' >&2
+    exit 1
+fi
+config="${XDG_CONFIG_HOME:-$HOME/.config}/mailbox/config.yaml"
+# AppImage files are read-only. The default config and relative mail DB live outside the image.
+# An explicit --config later on the command line overrides this default.
+unset PYTHONHOME
+export PYTHONPATH="$appdir/usr/lib/mailbox-python"
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+exec "$python" "$app/main.py" --config "$config" "$@"

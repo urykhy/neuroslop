@@ -1,0 +1,58 @@
+# Copy to config.yaml, chmod 600, then fill in the credentials.
+database: mail-data/mail.sqlite3
+server:  # used only with --headless (or --serve)
+  host: 127.0.0.1  # loopback only; localhost and ::1 also supported
+  port: 8765
+logging:
+  level: INFO  # DEBUG includes per-page OCR details
+imap:
+  host: imap.example.org
+  port: 993
+  tls: ssl
+  ignore_ssl_errors: false  # true disables certificate and hostname verification
+  username: me@example.org
+  auth: password  # or gmail_oauth2 / gmail_access_token; see README.md
+  # For gmail_oauth2 with imap.gmail.com, enter Desktop app OAuth credentials:
+  # oauth:
+  #   client_id: your-client-id
+  #   client_secret: your-client-secret
+  #   # refresh_token is written by Connect Gmail in the Mailbox sidebar.
+  password: change-me
+  folders: [INBOX]
+  trusted_authserv_ids: []  # e.g. [mx.google.com] if Gmail receives your mail; see README.md
+  poll_seconds: 60
+  sync_limit: 100
+  log_level: WARNING  # DEBUG shows sync steps and failure locations without IMAP wire traffic
+# To use the same Gmail OAuth account for sending, replace this entire smtp:
+# section with `smtp: {auth: gmail_oauth2}` (requires imap.auth: gmail_oauth2).
+smtp:
+  host: smtp.example.org
+  port: 587
+  tls: starttls
+  ignore_ssl_errors: false
+  username: me@example.org
+  password: change-me
+  from_address: me@example.org
+retention:
+  per_folder: 100
+  received_total: 1000
+  sent: 100
+  trash_days: 7
+ocr:
+  languages: [rus, eng]
+  max_pages: 100
+  max_pdf_mb: 25
+labels:
+  Work: '#2563EB'
+  Finance: '#15803D'
+  Personal: '#DB2777'
+search_folders:
+  Travel: subject:vacation
+ui:
+  mail_layout: side_by_side  # or stacked (list above the reader)
+  compact_list: false  # true uses tighter message row spacing
+  mail_list_percent: 54
+  mail_list_height_percent: 45
+  sort_column: date  # star, subject, from, or date
+  sort_order: desc
+  collapsed_sections: []  # folders, labels, search_folders
