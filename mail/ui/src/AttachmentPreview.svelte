@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
 
-  let { attachment, messageId, request, close } = $props();
+  let { attachment, messageId, request } = $props();
   let page = $state(1);
   let total = $state(1);
   let actualTotal = $state(1);
@@ -52,10 +52,6 @@
 </script>
 
 <section class="attachment-preview" aria-label={`Preview ${attachment.name}`}>
-  <header>
-    <strong>{attachment.name}</strong>
-    <button class="reader-button" onclick={close}>Close preview</button>
-  </header>
   {#if attachment.preview === 'pdf' && total > 1}
     <div class="preview-pages">
       <button class="reader-button" disabled={loading || page <= 1} onclick={() => show(page - 1)}>Previous page</button>
@@ -76,8 +72,7 @@
 
 <style>
   .attachment-preview { border-top: 1px solid var(--border); border-radius: 0 0 8px 8px; background: var(--surface); overflow: hidden; }
-  header, .preview-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--mist); }
-  header strong { overflow-wrap: anywhere; }
+  .preview-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--mist); }
   p, pre { margin: 0; padding: 12px; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; }
   img { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto; }

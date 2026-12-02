@@ -12,7 +12,7 @@ sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
   poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus
 ```
 
-Use the existing Python 3.13 virtual environment. If it was copied from another machine and its Python symlink is broken, check that `/usr/bin/python3.13` exists before pointing `.venv/bin/python` there. The GTK bindings are installed by Debian; if `.venv/bin/python -c 'import gi'` fails, set `include-system-site-packages = true` in `.venv/pyvenv.cfg`. When recreating the environment with uv, create it with Debian's `/usr/bin/python3.13` and `--system-site-packages`, then run `uv sync --locked` to install the project's declared Python dependencies.
+Use the existing Python 3.13 virtual environment. If it was copied from another machine and its Python symlink is broken, check that `/usr/bin/python3.13` exists before pointing `.venv/bin/python` there. The GTK bindings are installed by Debian; if `.venv/bin/python -c 'import gi'` fails, set `include-system-site-packages = true` in `.venv/pyvenv.cfg`. When recreating the environment with uv, create it with Debian's `/usr/bin/python3.13` and `--system-site-packages`, then run `uv sync --locked --extra desktop` to install the Python dependencies for native desktop mode.
 
 Build the frontend with Node.js 20.19+ or 22.12+ and npm. Set up your YAML and launch from the repository root:
 
@@ -28,13 +28,17 @@ Use `--config /path/to/config.yaml` for another file. Keep the YAML private: it 
 
 ### Build an AppImage
 
-On Debian 13, install Node.js/npm, [uv](https://docs.astral.sh/uv/), ImageMagick (`apt-get install imagemagick`), and the official [appimagetool](https://github.com/AppImage/appimagetool/releases) for your architecture. Make `appimagetool` executable and put it on `PATH`, or set `APPIMAGETOOL` to its path. Then run:
+On Debian 13, install Node.js/npm, [uv](https://docs.astral.sh/uv/), and the official [appimagetool](https://github.com/AppImage/appimagetool/releases) for your architecture. Make `appimagetool` executable and put it on `PATH`, or set `APPIMAGETOOL` to its path. Install the build inputs and run:
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y ca-certificates fonts-dejavu-core fonts-dejavu-mono \
+  g++ imagemagick libpoppler-private-dev patchelf poppler-data poppler-utils \
+  tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-rus
 ./scripts/build-appimage.sh
 ```
 
-The script builds from the frontend and Python lockfiles and writes `dist/Mailbox-<version>-<arch>.AppImage` (`OUTPUT_DIR` overrides `dist/`). Build natively for `x86_64` or `aarch64`. The image bundles Mailbox, its frontend, and Python packages, but **targets Debian 13** and uses the host’s Python 3.13, GTK/WebKit, Poppler, and Tesseract packages listed above. It does not bundle a private config, credentials, mail data, or the source archive.
+The script builds from the frontend and Python lockfiles and writes `dist/Mailbox-<version>-<arch>.AppImage` plus a SHA-256 checksum (`OUTPUT_DIR` overrides `dist/`). Build natively for `x86_64` or `aarch64`. The image bundles the frontend, Python and its dependencies, Poppler and PDF data, Tesseract and its English/Russian/OSD data, fonts, and public TLS roots. It targets Linux with glibc 2.41 or newer (Debian 13 baseline). No browser is bundled: the AppImage opens your default browser, and `--headless` does not launch a browser. Private config, credentials, and mail data stay outside the image.
 
 For a new setup, run these commands with the built AppImage filename. The config is created with private permissions and will not overwrite an existing one:
 
@@ -51,7 +55,7 @@ To keep an existing configuration and database, use `"$image" --config /absolute
 
 ### Headless service
 
-Run `.venv/bin/python main.py --headless --config config.yaml` to keep IMAP polling, OCR, and the HTTP service running without opening a desktop window. `--serve` is an alias. The process stays in the foreground and prints the URL for opening the interface in a browser. Set the listening address and port in YAML:
+Run `.venv/bin/python main.py --headless --config config.yaml` to keep IMAP polling, OCR, and the HTTP service running without importing desktop or browser-launch modules. `--serve` is an alias. For a headless-only source install, use `uv sync --locked` without the `desktop` extra and skip the GTK/WebKit packages. The process stays in the foreground and prints the URL for opening the interface in a browser. Set the listening address and port in YAML:
 
 ```yaml
 server:
@@ -60,6 +64,19 @@ server:
 ```
 
 These are the defaults in headless mode. `localhost` (IPv4) and `::1` (IPv6) are also supported. Mailbox has no network login, so it rejects non-loopback bind addresses. Do not expose the port directly. For remote personal access, use an SSH local port forward to the same address and port. Desktop mode still chooses its own loopback port; `--sync-once` runs a single poll without starting a server.
+
+#### Run headless in Docker (Linux)
+
+```sh
+docker build -t mailbox-headless .
+mkdir -p mailbox-data
+(umask 077; set -C; cat config.example.yaml > mailbox-data/config.yaml)
+# Edit mailbox-data/config.yaml with your mail settings.
+docker run --rm --name mailbox --network host --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$PWD/mailbox-data,dst=/data" mailbox-headless
+```
+
+Open `http://127.0.0.1:8765/` (or the configured loopback URL) in your browser. Use Linux host networking rather than publishing a Docker port: the service still binds only to loopback. Keep the mounted directory writable by the container user so Mailbox can persist its database and atomically update `config.yaml`. Don't run this command as root.
 
 ### Gmail IMAP with OAuth 2.0
 

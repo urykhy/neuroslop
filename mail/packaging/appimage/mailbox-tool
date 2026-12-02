@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+usr=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+export LD_LIBRARY_PATH="$usr/lib/mailbox-native"
+export FONTCONFIG_FILE="$usr/share/fontconfig/fonts.conf"
+export MAILBOX_POPPLER_DATA="$usr/share/poppler"
+export TESSDATA_PREFIX="${TESSDATA_PREFIX:-$usr/share/tessdata}"
+exec "$usr/libexec/${0##*/}" "$@"

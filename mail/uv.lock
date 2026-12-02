@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 
 [[package]]
@@ -186,8 +186,12 @@ dependencies = [
     { name = "imapclient" },
     { name = "locasticsearch" },
     { name = "pytesseract" },
-    { name = "pywebview" },
     { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+desktop = [
+    { name = "pywebview" },
 ]
 
 [package.metadata]
@@ -196,9 +200,10 @@ requires-dist = [
     { name = "imapclient", specifier = ">=4.3.0" },
     { name = "locasticsearch", specifier = ">=0.0.3" },
     { name = "pytesseract", specifier = ">=0.3.13" },
-    { name = "pywebview", specifier = ">=6.2.1" },
+    { name = "pywebview", marker = "extra == 'desktop'", specifier = ">=6.2.1" },
     { name = "pyyaml", specifier = ">=6.0.4" },
 ]
+provides-extras = ["desktop"]
 
 [[package]]
 name = "markdown-it-py"

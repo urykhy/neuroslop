@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!config.example.yaml
+!main.py
+!mailui/
+!mailui/*.py
+!pyproject.toml
+!uv.lock
+!ui/
+!ui/index.html
+!ui/package.json
+!ui/package-lock.json
+!ui/vite.config.js
+!ui/src/
+!ui/src/**

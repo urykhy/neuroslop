@@ -709,7 +709,7 @@
                     </div>
                     {#if expanded}
                       {#key detail.id}
-                        <AttachmentPreview {attachment} messageId={detail.id} {request} close={() => { previewOrdinal = null; }} />
+                        <AttachmentPreview {attachment} messageId={detail.id} {request} />
                       {/key}
                     {/if}
                   </li>

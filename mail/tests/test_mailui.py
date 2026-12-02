@@ -5,6 +5,7 @@ import shutil
 import smtplib
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -70,6 +71,44 @@ retention: {per_folder: 2, received_total: 3, sent: 2}
 
     def id(self, subject):
         return next(row['id'] for row in self.store.list() if row['subject'] == subject)
+
+
+class ModeTests(unittest.TestCase):
+    def test_service_modes_do_not_import_gui_modules(self):
+        # A fresh interpreter catches even attempted (and caught) optional imports.
+        script = '''
+import sys
+from unittest.mock import DEFAULT, patch
+
+class RejectGUI:
+    def find_spec(self, name, *args):
+        if name.split('.')[0] in {
+            'webview', 'webbrowser', 'gi', 'gtk', 'tkinter', '_tkinter',
+            'qtpy', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'wx',
+        }:
+            raise AssertionError(f'Unexpected GUI import: {name}')
+
+sys.meta_path.insert(0, RejectGUI())
+import main
+
+for mode in ('--headless', '--serve', '--sync-once'):
+    sys.argv = ['main.py', mode]
+    with patch.multiple(main, Settings=DEFAULT, Store=DEFAULT, Workers=DEFAULT,
+                        Root=DEFAULT, start_server=DEFAULT) as stubs, patch('cherrypy.engine') as engine:
+        stubs['Settings'].return_value.configure_mock(imap_log_level='WARNING', log_level='WARNING')
+        result = main.main()
+        if mode == '--sync-once':
+            assert result == 0
+            stubs['Workers'].return_value.run_sync.assert_called_once()
+            stubs['start_server'].assert_not_called()
+        else:
+            assert stubs['Root'].call_args.kwargs['desktop'] is False
+            stubs['start_server'].assert_called_once()
+            engine.block.assert_called_once()
+'''
+        result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
+                                check=False, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ConfigTests(Fixture):
@@ -414,6 +453,7 @@ class AttachmentTests(Fixture):
         self.assertEqual(safe_filename('..\\\\mail/notes\n.txt'), 'notes_.txt')
         self.assertEqual(safe_filename('../..'), 'attachment')
 
+    @patch.dict('sys.modules', {'webview': Mock(FileDialog=Mock(SAVE=30))})
     @patch('mailui.attachments.download_directory')
     def test_native_save_handles_cancel_and_never_overwrites(self, directory):
         self.ingest('INBOX', 1, 'Attachment', 1, pdf=True)
@@ -765,7 +805,7 @@ class HTTPTests(Fixture):
         # Recreate Cheroot's stopped listener on the next test's ephemeral port.
         cherrypy.server.httpserver = None
 
-    @patch('mailui.server.webbrowser.open', return_value=False)
+    @patch('webbrowser.open', return_value=False)
     @patch('mailui.gmail.build_opener')
     def test_connect_gmail_with_loopback_callback(self, opener, browser):
         config = yaml.safe_load(self.config.read_text())

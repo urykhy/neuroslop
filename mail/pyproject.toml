@@ -9,6 +9,8 @@ dependencies = [
     "imapclient>=4.3.0",
     "locasticsearch>=0.0.3",
     "pytesseract>=0.3.13",
-    "pywebview>=6.2.1",
     "pyyaml>=6.0.4",
 ]
+
+[project.optional-dependencies]
+desktop = ["pywebview>=6.2.1"]

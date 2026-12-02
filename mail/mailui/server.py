@@ -2,7 +2,6 @@ import hmac
 import json
 import logging
 import secrets
-import webbrowser
 from pathlib import Path
 from threading import Lock, Thread
 
@@ -48,6 +47,8 @@ cherrypy.tools.mail_security = cherrypy.Tool('before_handler', secure, priority=
 
 
 def launch_browser(url):
+    import webbrowser
+
     try:
         webbrowser.open(url)
     except (OSError, webbrowser.Error):
