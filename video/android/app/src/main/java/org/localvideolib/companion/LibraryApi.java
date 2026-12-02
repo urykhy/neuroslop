@@ -17,7 +17,7 @@ import java.util.List;
 final class LibraryApi {
     record Subtitle(String url, String language, String label) {}
     record Release(String id, String label) {}
-    record Episode(String streamUrl, String title, List<Subtitle> subtitles, long startMillis, String nextId,
+    record Episode(String streamUrl, String title, List<Subtitle> subtitles, long startMillis, String nextId, boolean autoNext,
                    List<Release> alternatives) {}
 
     private final String origin;
@@ -48,8 +48,8 @@ final class LibraryApi {
         double duration = media.optDouble("duration", 0);
         long startMillis = (duration > 0 && position >= duration) ? 0 : Math.round(position * 1000);
         String nextId = data.optString("next_id");
-        boolean autoNext = PlaybackLink.validId(nextId) && !id.equals(nextId)
-                && request("status", null).getBoolean("auto_next");
+        if (!PlaybackLink.validId(nextId) || id.equals(nextId)) nextId = null;
+        boolean autoNext = nextId != null && request("status", null).getBoolean("auto_next");
         var alternatives = new ArrayList<Release>();
         JSONArray variants = data.optJSONArray("variants");
         for (int i = 0; variants != null && i < variants.length(); i++) {
@@ -60,7 +60,7 @@ final class LibraryApi {
             if (!variant.isNull("quality")) label += " · " + variant.getString("quality");
             alternatives.add(new Release(variantId, label));
         }
-        return new Episode(origin + "/api/stream/" + id, title, subtitles, startMillis, autoNext ? nextId : null, alternatives);
+        return new Episode(origin + "/api/stream/" + id, title, subtitles, startMillis, nextId, autoNext, alternatives);
     }
 
     void progress(String id, PlaybackProgress.Checkpoint checkpoint) throws IOException, JSONException {

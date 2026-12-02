@@ -43,8 +43,6 @@ class Config:
     host: str = '127.0.0.1'
     port: int = 8080
     auto_next: bool = True
-    enrich: bool = False
-    user_agent: str = 'LocalVideoCatalog/1.0'
     aliases: dict | None = None
     orders: dict | None = None
     allowed_hosts: tuple[str, ...] = ()
@@ -60,8 +58,9 @@ class Config:
             raw = yaml.safe_load(f)
         if not isinstance(raw, dict):
             raise ValueError('Expected a YAML mapping')
+        raw.pop('enrichment', None)  # Accept existing configuration files; the feature no longer exists.
         allowed = {'media_roots', 'data_dir', 'host', 'port', 'auto_next',
-                   'enrichment', 'series_aliases', 'series_orders', 'allowed_hosts', 'transcoding', SAVED_SEARCHES,
+                   'series_aliases', 'series_orders', 'allowed_hosts', 'transcoding', SAVED_SEARCHES,
                    'title_overrides', 'always_series'}
         if unknown := raw.keys() - allowed:
             raise ValueError(f'Unknown YAML settings: {sorted(unknown)}')
@@ -80,16 +79,10 @@ class Config:
             raise ValueError('data_dir and media_roots must not overlap')
         host, port = raw.get('host', '127.0.0.1'), raw.get('port', 8080)
         auto = raw.get('auto_next', True)
-        provider = raw.get('enrichment', {})
         if not isinstance(host, str) or not host or type(port) is not int or not 1 <= port <= 65535:
             raise ValueError('Invalid host or port')
-        if not isinstance(provider, dict) or provider.keys() - {'enabled', 'user_agent'}:
-            raise ValueError('Invalid enrichment settings')
-        enrich, ua = provider.get('enabled', False), provider.get('user_agent', 'LocalVideoCatalog/1.0')
-        if type(auto) is not bool or type(enrich) is not bool:
-            raise ValueError('auto_next and enrichment.enabled must be booleans')
-        if not isinstance(ua, str) or not ua.strip() or not ua.isascii() or not ua.isprintable():
-            raise ValueError('enrichment.user_agent must be printable ASCII')
+        if type(auto) is not bool:
+            raise ValueError('auto_next must be a boolean')
         aliases, orders = raw.get('series_aliases', {}), raw.get('series_orders', {})
         if not isinstance(aliases, dict) or not all(isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in aliases.items()):
             raise ValueError('series_aliases must map names to names')
@@ -110,5 +103,6 @@ class Config:
         always_series = raw.get('always_series', [])
         if not isinstance(always_series, list) or not all(isinstance(name, str) and name.strip() for name in always_series):
             raise ValueError('always_series must list nonempty series names')
-        return cls(roots, data, host, port, auto, enrich, ua, aliases, orders, tuple(hosts), conversion,
-                   filename=filename, title_overrides=overrides, always_series=tuple(name.strip() for name in always_series))
+        return cls(roots, data, host=host, port=port, auto_next=auto, aliases=aliases, orders=orders,
+                   allowed_hosts=tuple(hosts), transcoding=conversion, filename=filename,
+                   title_overrides=overrides, always_series=tuple(name.strip() for name in always_series))

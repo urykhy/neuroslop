@@ -32,6 +32,13 @@
     return new URLSearchParams(caps === undefined ? values : { ...values, caps });
   }
   const title = $derived(activeSaved || views.find(([id]) => id === view)[1]);
+  const totals = $derived(rows.reduce((total, row) => {
+    total.bytes += row.disk_size ?? 0;
+    if (hasDuration(row.duration)) total.seconds += row.duration;
+    else total.unknown++;
+    return total;
+  }, { bytes: 0, seconds: 0, unknown: 0 }));
+  const byteNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
   async function refresh() {
     const token = ++listToken;
@@ -57,7 +64,7 @@
         caps = supported.join(',');
       }
       now = Date.now();
-      if (!old || ['scan', 'enrich'].some(kind => old[kind].status === 'running' && status[kind].status !== 'running')) refresh();
+      if (!old || (old.scan.status === 'running' && status.scan.status !== 'running')) refresh();
     } catch (e) {
       if (!status) error = e.message;
     }
@@ -73,6 +80,22 @@
     const minutes = Math.floor(total / 60) % 60;
     const remaining = String(total % 60).padStart(2, '0');
     return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${remaining}` : `${minutes}:${remaining}`;
+  }
+
+  function hasDuration(seconds) {
+    return Number.isFinite(seconds) && seconds > 0;
+  }
+
+  function runtimeLabel(seconds) {
+    const hours = Math.floor(Math.round(seconds) / 3600);
+    return hours < 24 ? durationLabel(seconds) : `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  }
+
+  function sizeLabel(bytes) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+    return `${byteNumber.format(bytes)} ${units[unit]}`;
   }
 
   async function loadSaved() {
@@ -175,11 +198,11 @@
     queryTimer = setTimeout(refresh, 180);
   }
 
-  async function run(kind) {
+  async function scan() {
     error = '';
     try {
-      const job = await api(kind, {});
-      if (status) status = { ...status, [kind]: job };
+      const job = await api('scan', {});
+      if (status) status = { ...status, scan: job };
       await fetchStatus();
       if (job.status !== 'running') refresh();
     } catch (e) { error = e.message; }
@@ -237,13 +260,11 @@
     if (refreshResume && view === 'resume') refresh();
   }
 
-  function jobLabel(kind, label) {
-    const job = status?.[kind];
+  function scanLabel(job) {
     if (!job || job.status === 'idle') return '';
-    const count = kind === 'scan'
-      ? (job.status === 'running' && job.probe_total ? `inspecting ${job.probed ?? 0} of ${job.probe_total} videos` : `${job.scanned ?? 0} videos found`)
-      : `${job.processed ?? 0} of ${job.total ?? 0} titles${job.errors ? `, ${job.errors} errors` : ''}`;
-    return `${label}: ${job.status === 'failed' ? job.error : `${count}${job.status === 'done' ? ' · finished' : '…'}`}`;
+    const count = job.status === 'running' && job.probe_total
+      ? `inspecting ${job.probed ?? 0} of ${job.probe_total} videos` : `${job.scanned ?? 0} videos found`;
+    return `Scan: ${job.status === 'failed' ? job.error : `${count}${job.status === 'done' ? ' · finished' : '…'}`}`;
   }
 </script>
 
@@ -292,34 +313,39 @@
       </section>
     {/if}
     <div class="jobs">
-      <button class="primary" disabled={!status || status.scan.status === 'running'} onclick={() => run('scan')}>Scan library</button>
-      <button class="small" disabled={!status?.enrichment_enabled || status.enrich.status === 'running'}
-        title={status?.enrichment_enabled ? 'Look up saved catalog entries' : 'Enable enrichment in the YAML configuration'}
-        onclick={() => run('enrich')}>Enrich catalog</button>
+      <button class="primary" disabled={!status || status.scan.status === 'running'} onclick={scan}>Scan library</button>
       <div class="job-notes" role="status">
-        {#each [['scan', 'Scan'], ['enrich', 'Enrichment']] as [kind, label] (kind)}
-          {#if jobLabel(kind, label)}<div>{jobLabel(kind, label)}</div>{/if}
-        {/each}
+        {#if scanLabel(status?.scan)}<div>{scanLabel(status.scan)}</div>{/if}
         {#each status?.scan.warnings ?? [] as warning (warning)}<div>{warning}</div>{/each}
-        {#if status?.enrich.warning}<div>{status.enrich.warning}</div>{/if}
       </div>
-      {#if status?.enrichment_enabled}
-        <small class="subtle">Metadata: <a href="https://www.wikidata.org/">Wikidata</a> and <a href="https://www.tvmaze.com/">TVmaze</a>.</small>
-      {/if}
     </div>
   </aside>
 
   <main>
-    <header class="top"><h1>{title}</h1><span>{rows.length} {rows.length === 1 ? 'video' : 'videos'}</span></header>
+    <header class="top">
+      <h1>{title}</h1>
+      <div class="catalog-totals">
+        <span class="badge">{rows.length} {rows.length === 1 ? 'video' : 'videos'}</span>
+        <span class="badge" title="Disk space for the listed files">{sizeLabel(totals.bytes)}</span>
+        {#if rows.length && totals.unknown === rows.length}
+          <span class="badge" title="The listed videos have unknown runtimes">—</span>
+        {:else}
+          <span class="badge" title={totals.unknown ? `${totals.unknown} ${totals.unknown === 1 ? 'video has' : 'videos have'} an unknown runtime` : 'Total duration of the listed videos'}>
+            {runtimeLabel(totals.seconds)}
+          </span>
+        {/if}
+      </div>
+    </header>
     {#if error}<div class="banner" role="alert">{error} <button class="small" onclick={() => { error = ''; }}>Dismiss</button></div>{/if}
     <div class="panes" class:show-player={selected || opening}>
       <section class="list" class:native-catalog={nativePlayer} aria-label="Video catalog" aria-busy={loading}>
         <table>
           <thead><tr>
             <th scope="col">Star</th><th scope="col">Title</th>
-            {#if !nativePlayer}<th class="year-column" scope="col">Year</th><th class="genre-column" scope="col">Genre</th>{/if}
+            {#if !nativePlayer}<th class="duration-column" scope="col">Duration</th>{/if}
             {#if view !== 'movies'}<th class="series-name" scope="col">Series name</th>{/if}
-            <th class="media-column" scope="col">{view === 'resume' ? 'Progress' : 'Quality'}</th>
+            {#if view === 'resume'}<th class="media-column" scope="col">Progress</th>
+            {:else}<th class="quality-column" scope="col">Quality</th>{/if}
             {#if !nativePlayer}<th class="media-column" scope="col">Playback</th>{/if}
           </tr></thead>
           <tbody>
@@ -339,12 +365,18 @@
                     <WatchTime timestamp={row.watched} {now} />
                   {/if}
                 </td>
-                {#if !nativePlayer}<td class="year-column">{row.year ?? '—'}</td><td title={row.genre ?? ''}>{row.genre ?? '—'}</td>{/if}
+                {#if !nativePlayer}
+                  <td class="duration-column">
+                    {#if hasDuration(row.duration)}
+                      <time datetime={`PT${row.duration}S`}>{durationLabel(row.duration)}</time>
+                    {:else}<span title="Duration unknown">—</span>{/if}
+                  </td>
+                {/if}
                 {#if view !== 'movies'}<td title={row.series ?? ''}>{row.series ?? '—'}</td>{/if}
                 {#if view === 'resume'}
                   <td class="resume-position"><time datetime={`PT${Math.round(row.position)}S`}>{durationLabel(row.position)}</time></td>
                 {:else}
-                  <td title={row.quality_detail ?? ''}>{row.quality ?? '—'}</td>
+                  <td class="quality-column" title={row.quality_detail ?? ''}>{row.quality ?? '—'}</td>
                 {/if}
                 {#if !nativePlayer}<td><span class="playback-tag" data-playback={row.playback} title={row.playback_detail}>{playbackLabels[row.playback]}</span></td>{/if}
               </tr>
@@ -362,7 +394,7 @@
           <p class="subtle filename" title={selected.relative_path}>{selected.relative_path}</p>
           <ul class="source-details" aria-label="Source media details">
             <li class="badge" title={selected.quality_detail ?? undefined}>{selected.quality ? `Video: ${selected.quality}` : 'Unknown video quality'}</li>
-            {#if Number.isFinite(selected.media.duration) && selected.media.duration > 0}
+            {#if hasDuration(selected.media.duration)}
               <li class="badge"><time datetime={`PT${selected.media.duration}S`}>Duration: {durationLabel(selected.media.duration)}</time></li>
             {/if}
             {#each selected.media.audio as track, i (track.index)}

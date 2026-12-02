@@ -17,7 +17,7 @@ from .names import group_catalog, key, parse, words
 
 EXTENSIONS = frozenset('.mp4 .m4v .webm .mkv .avi .mov .mpg .mpeg .ts .m2ts .ogv .ogg .wmv .flv .asf .3gp .vob'.split())
 INDEX = 'video_search'
-INDEX_FIELDS = ('video_id', 'filenames', 'title', 'year', 'genre', 'series', 'paths', 'quality')
+INDEX_FIELDS = ('video_id', 'filenames', 'title', 'year', 'series', 'paths', 'quality')
 
 
 class Catalog:
@@ -33,13 +33,13 @@ class Catalog:
                     CREATE TABLE IF NOT EXISTS videos (
                         id TEXT PRIMARY KEY, dev INTEGER NOT NULL, ino INTEGER NOT NULL,
                         path TEXT NOT NULL, aliases TEXT NOT NULL, active INTEGER NOT NULL,
-                        size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+                        size INTEGER NOT NULL, disk_size INTEGER, mtime INTEGER NOT NULL,
                         title TEXT NOT NULL, year INTEGER, season INTEGER, episode INTEGER,
-                        series TEXT, group_id TEXT, genre TEXT, lookup_key TEXT, episode_end INTEGER, media_info TEXT,
+                        series TEXT, group_id TEXT, episode_end INTEGER, media_info TEXT,
                         UNIQUE(dev, ino)
                     );
                     CREATE INDEX IF NOT EXISTS videos_group ON videos(group_id,active);
-                    CREATE INDEX IF NOT EXISTS videos_lookup ON videos(lookup_key,active);
+                    DROP INDEX IF EXISTS videos_lookup;
                     CREATE TABLE IF NOT EXISTS state (
                         id TEXT PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0,
                         position REAL NOT NULL DEFAULT 0, finished INTEGER NOT NULL DEFAULT 0,
@@ -55,6 +55,8 @@ class Catalog:
                     engine.db.execute('ALTER TABLE videos ADD COLUMN episode_end INTEGER')
                 if 'media_info' not in columns:
                     engine.db.execute('ALTER TABLE videos ADD COLUMN media_info TEXT')
+                if 'disk_size' not in columns:
+                    engine.db.execute('ALTER TABLE videos ADD COLUMN disk_size INTEGER')
                 fields = tuple(column[1] for column in engine.db.execute('PRAGMA table_info(video_search)'))
                 if fields != INDEX_FIELDS:
                     engine.indices.delete(INDEX)
@@ -146,31 +148,28 @@ class Catalog:
                 parse_path = path if Path(path).suffix.lower() in EXTENSIONS else next(a for a in aliases if Path(a).suffix.lower() in EXTENSIONS)
                 previous_id = old['id'] if old and (old['active'] or old['path'] == path) else uuid.uuid4().hex
                 naming = parse(parse_path, self.config.roots, overrides)
+                info = entry['info']
                 items.append(dict(naming, id=previous_id, dev=identity[0], ino=identity[1], path=path,
-                                  aliases=json.dumps(aliases, ensure_ascii=False), size=entry['info'].st_size,
-                                  mtime=entry['info'].st_mtime_ns, media_info=entry['media_info']))
+                                  aliases=json.dumps(aliases, ensure_ascii=False), size=info.st_size,
+                                  disk_size=info.st_blocks * 512 if hasattr(info, 'st_blocks') else info.st_size,
+                                  mtime=info.st_mtime_ns, media_info=entry['media_info']))
             group_catalog(items, self.config.aliases, self.config.orders)
             for identity, old in previous.items():
                 if identity not in found and not any(inside(Path(p), incomplete) for p in json.loads(old['aliases'])):
                     db.execute('UPDATE videos SET active=0 WHERE id=?', (old['id'],))
             for item in items:
-                item['lookup_key'] = json.dumps([bool(item['group_id']), key(item['series'] or item['title']), item['year']], ensure_ascii=False)
                 old = previous.get((item['dev'], item['ino']))
-                same_lookup = old and old['lookup_key'] == item['lookup_key']
-                item['genre'] = old['genre'] if same_lookup else None
-                if same_lookup and item['year'] is None:
-                    item['year'] = old['year']
                 if old and old['id'] != item['id']:
                     db.execute('DELETE FROM videos WHERE id=?', (old['id'],))
                     db.execute('DELETE FROM state WHERE id=?', (old['id'],))
-                db.execute('''INSERT INTO videos (id,dev,ino,path,aliases,active,size,mtime,title,year,season,episode,
-                            series,group_id,genre,lookup_key,episode_end,media_info) VALUES
-                            (:id,:dev,:ino,:path,:aliases,1,:size,:mtime,:title,:year,:season,:episode,
-                            :series,:group_id,:genre,:lookup_key,:episode_end,:media_info)
+                db.execute('''INSERT INTO videos (id,dev,ino,path,aliases,active,size,disk_size,mtime,title,year,season,episode,
+                            series,group_id,episode_end,media_info) VALUES
+                            (:id,:dev,:ino,:path,:aliases,1,:size,:disk_size,:mtime,:title,:year,:season,:episode,
+                            :series,:group_id,:episode_end,:media_info)
                             ON CONFLICT(id) DO UPDATE SET path=excluded.path,aliases=excluded.aliases,active=1,
-                            size=excluded.size,mtime=excluded.mtime,title=excluded.title,year=excluded.year,
+                            size=excluded.size,disk_size=excluded.disk_size,mtime=excluded.mtime,title=excluded.title,year=excluded.year,
                             season=excluded.season,episode=excluded.episode,episode_end=excluded.episode_end,
-                            series=excluded.series,group_id=excluded.group_id,genre=excluded.genre,lookup_key=excluded.lookup_key,
+                            series=excluded.series,group_id=excluded.group_id,
                             media_info=excluded.media_info''', item)
             self.reindex(db)
         report(scanned=len(found), warnings=[f'Root unavailable or incomplete: {root}' for root in sorted(incomplete)])
@@ -180,14 +179,15 @@ class Catalog:
         # for documents and queries against the FTS5 index its API created.
         db.execute('DELETE FROM video_search')
         def documents():
-            sql = 'SELECT id,path,aliases,title,year,genre,series,media_info FROM videos WHERE active=1'
-            for video_id, path, aliases, title, year, genre, series, info in db.execute(sql):
+            sql = 'SELECT id,path,aliases,title,year,series,media_info FROM videos WHERE active=1'
+            for video_id, path, aliases, title, year, series, info in db.execute(sql):
                 paths = [Path(p) for p in dict.fromkeys([path, *json.loads(aliases)])]
                 filenames = ' '.join(key(p.name) for p in paths)
                 path_terms = ' '.join(dict.fromkeys(key(part) for p in paths for part in p.parts if part != p.anchor))
-                yield video_id, filenames, title, year, genre, series, path_terms, quality(json.loads(info) if info else None)['terms']
+                yield video_id, filenames, title, year, series, path_terms, quality(json.loads(info) if info else None)['terms']
 
-        db.executemany('INSERT INTO video_search VALUES (?,?,?,?,?,?,?,?)', documents())
+        placeholders = ','.join('?' for _ in INDEX_FIELDS)
+        db.executemany(f'INSERT INTO video_search VALUES ({placeholders})', documents())
 
     def list(self, search='', view='all', caps=DEFAULT_CAPS):
         parts = search[:300].split()
@@ -203,7 +203,8 @@ class Catalog:
                        FROM videos WHERE active=1 AND group_id IS NOT NULL
                        GROUP BY group_id,season,episode,episode_end,singleton
                      ), groups AS (SELECT group_id, COUNT(*) AS entries FROM slots GROUP BY group_id)
-                     SELECT v.id,v.path,v.title,v.year,v.season,v.episode,v.episode_end,v.series,v.group_id,v.genre,v.media_info,
+                     SELECT v.id,v.path,v.title,v.year,v.season,v.episode,v.episode_end,v.series,v.group_id,v.media_info,
+                            COALESCE(v.disk_size,v.size) AS disk_size,
                             COALESCE(s.favorite,0) AS favorite, COALESCE(s.position,0) AS position,
                             s.watched, COALESCE(s.finished,0) AS finished,
                             COALESCE(groups.entries,0) AS group_size, COALESCE(slots.versions,1) AS variant_count
@@ -267,7 +268,7 @@ class Catalog:
         info = summarize(probe) if probe is not None else json.loads(row['media_info'] or 'null')
         label = quality(info)
         playback, reason = compatibility(info, caps)
-        return {'quality': label['label'], 'quality_detail': label['tooltip'],
+        return {'quality': label['label'], 'quality_detail': label['tooltip'], 'duration': info.get('duration') if info else None,
                 'playback': playback, 'playback_detail': reason}
 
     @staticmethod
@@ -378,15 +379,3 @@ class Catalog:
     def cache(self, namespace, cache_key, value):
         with self.connect() as db:
             db.execute('INSERT OR REPLACE INTO cache VALUES (?,?,?)', (namespace, cache_key, json.dumps(value)))
-
-    def targets(self):
-        with self.connect() as db:
-            return [dict(r) for r in db.execute('SELECT lookup_key,series,title,year FROM videos WHERE active=1 GROUP BY lookup_key')]
-
-    def enrich(self, lookup_key, year, genre):
-        with self.connect() as db:
-            db.execute('''UPDATE videos SET year=COALESCE(year,?),genre=COALESCE(?,genre)
-                          WHERE lookup_key=? AND active=1''', (year, genre, lookup_key))
-            db.execute('''UPDATE video_search SET year=COALESCE(year,?),genre=COALESCE(?,genre)
-                          WHERE video_id IN (SELECT id FROM videos WHERE lookup_key=? AND active=1)''',
-                       (year, genre, lookup_key))

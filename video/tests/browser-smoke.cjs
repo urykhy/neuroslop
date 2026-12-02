@@ -65,6 +65,11 @@ async function smoke(name) {
     await page.getByText('No videos yet.', { exact: false }).waitFor();
     await page.getByRole('button', { name: 'Scan library' }).click();
     await page.getByText('4 videos', { exact: true }).waitFor();
+    const totals = page.locator('.catalog-totals');
+    assert.equal(await totals.locator('.badge').count(), 3);
+    await totals.getByText(conversion ? '0:49' : '0:32', { exact: true }).waitFor();
+    await totals.getByText(/^\d[\d.,]* (?:KiB|MiB)$/).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Enrich catalog' }).count(), 0);
     const episodes = await (await page.request.get(`${base}/api/videos`)).json();
     const defaultVersion = episodes.find(episode => episode.episode === 1);
     assert.equal(defaultVersion.filename, alternate);
@@ -77,18 +82,22 @@ async function smoke(name) {
     await page.getByText('4 videos', { exact: true }).waitFor();
     const viewport = page.viewportSize();
     await page.setViewportSize({ width: 480, height: 720 });
-    const year = page.getByRole('cell', { name: '2024', exact: true });
-    assert.ok(await year.evaluate(cell => {
+    const durationHeader = page.getByRole('columnheader', { name: 'Duration', exact: true });
+    const duration = page.getByRole('cell', { name: '0:08', exact: true }).first();
+    assert.equal(await page.getByRole('columnheader', { name: 'Year', exact: true }).count(), 0);
+    for (const cell of [durationHeader, duration]) assert.ok(await cell.evaluate(cell => {
       const text = document.createRange();
       text.selectNodeContents(cell);
       const style = getComputedStyle(cell);
       return cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) >= text.getBoundingClientRect().width;
-    }), 'The full year should fit in the column on a narrow screen');
+    }), 'The duration and its header should fit in the column on a narrow screen');
     await page.setViewportSize(viewport);
     await page.getByRole('columnheader', { name: 'Quality' }).waitFor();
     await page.getByRole('columnheader', { name: 'Playback' }).waitFor();
+    assert.ok((await page.getByRole('columnheader', { name: 'Quality' }).boundingBox()).width <= 64);
     await page.getByRole('searchbox').fill('media/ 90p transcoding');
     await page.getByText('1 video', { exact: true }).waitFor();
+    await totals.getByText(conversion ? '0:25' : '0:08', { exact: true }).waitFor();
     const transcodingCell = page.getByRole('cell', { name: 'Transcoding', exact: true });
     await transcodingCell.waitFor();
     if (conversion && name === 'firefox') {
@@ -185,7 +194,7 @@ async function smoke(name) {
     await remote.getByText('1 video', { exact: true }).waitFor();
     await remote.getByRole('columnheader', { name: 'Progress', exact: true }).waitFor();
     assert.equal(await remote.getByRole('columnheader', { name: 'Quality', exact: true }).count(), 0);
-    await remote.getByRole('cell', { name: /^0:0[1-8]$/ }).waitFor();
+    await remote.locator('.resume-position').filter({ hasText: /^0:0[1-8]$/ }).waitFor();
     await remote.getByRole('button', { name: 'Sample Show', exact: true }).press('Enter');
     await remote.waitForFunction(() => document.querySelector('video')?.currentTime > 1);
     await remote.locator('.last-watched summary').click();
@@ -293,12 +302,17 @@ async function smoke(name) {
 
     const longTitle = 'A Very Long Movie Title That Must Stay Fully Visible Even On A Narrow Android Phone Screen';
     copyFileSync(first, join(media, `${longTitle}.${extension}`));
+    writeFileSync(join(media, 'Narrow Android Phone Unknown Runtime.avi'), 'not a video');
     await native.getByRole('button', { name: 'Movies', exact: true }).click();
     await native.getByRole('button', { name: 'Scan library' }).click();
     await native.getByRole('searchbox').fill('Narrow Android Phone');
     const movieTitle = native.getByRole('button', { name: longTitle, exact: true });
     await movieTitle.waitFor();
+    const partialRuntime = native.locator('.catalog-totals').getByText('0:08', { exact: true });
+    await partialRuntime.waitFor();
+    assert.equal(await partialRuntime.getAttribute('title'), '1 video has an unknown runtime');
     assert.deepEqual(await native.getByRole('columnheader').allTextContents(), ['Star', 'Title', 'Quality']);
+    assert.ok((await native.getByRole('columnheader', { name: 'Quality' }).boundingBox()).width <= 58);
     assert.ok(await movieTitle.evaluate(button => {
       const text = document.createRange();
       text.selectNodeContents(button);
@@ -308,6 +322,13 @@ async function smoke(name) {
       return lines.length > 1 && lines.every(line => line.left >= titleBox.left && line.right <= titleBox.right + 1)
         && list.scrollWidth <= list.clientWidth + 1;
     }), 'The complete title should wrap within the Android catalog without sideways scrolling');
+    await native.route('**/api/videos?**', async route => {
+      const response = await route.fetch();
+      const rows = await response.json();
+      await route.fulfill({ response, json: rows.map(row => ({ ...row, duration: 51 * 3600 + 29 * 60 })) });
+    });
+    await native.getByRole('searchbox').fill('Stay Fully Visible');
+    await native.locator('.catalog-totals').getByText('2d 3h', { exact: true }).waitFor();
     await native.close();
 
     assert.deepEqual(errors, []);

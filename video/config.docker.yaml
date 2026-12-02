@@ -1,0 +1,12 @@
+# Use paths as seen inside the container.
+media_roots: [/media]
+data_dir: /data
+host: 0.0.0.0
+port: 8080
+allowed_hosts: []
+auto_next: true
+saved_searches: {}
+
+transcoding:
+  enabled: false
+  h264_encoder: software

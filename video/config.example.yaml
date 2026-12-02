@@ -24,19 +24,14 @@ transcoding:
   cache_limit_mib: 4096
   idle_seconds: 90
 
-enrichment:
-  # Makes the manual "Enrich catalog" action available. Both APIs are keyless.
-  enabled: false
-  user_agent: 'LocalVideoCatalog/1.0' # Set an identifying contact if you enable lookups.
-
 # Optional alternate filename titles that refer to the same show.
-series_aliases:
+series_aliases: {}
 
 # Override a parsed title, filename stem, or full basename (most specific wins).
-title_overrides:
+title_overrides: {}
 
 # Keep these groups in Series even when fewer than four entries are present.
-always_series:
+always_series: []
 
 # Optional explicit group membership and playback order by exact basename.
 # Filenames used here should be unique across your media roots.

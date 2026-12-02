@@ -119,7 +119,12 @@ class HTTPTests(unittest.TestCase):
                     self.assertIn('# Original settings\nmedia_roots: [./media]', text)
                     self.assertIn('saved_searches:', text)
                     self.assertEqual(request_json('save_search', {'action': 'delete', 'name': 'Direct clips'})['entries'], [])
-                    self.assertEqual(request_json('status')['enrich']['status'], 'idle')
+                    status = request_json('status')
+                    self.assertNotIn('enrich', status)
+                    self.assertNotIn('enrichment_enabled', status)
+                    with self.assertRaises(HTTPError) as failed:
+                        call('/api/enrich', {})
+                    self.assertEqual(failed.exception.code, 404)
                     with self.assertRaises(HTTPError) as failed:
                         call('/api/scan', {}, {'Origin': 'https://other.site'})
                     self.assertEqual(failed.exception.code, 403)
@@ -130,13 +135,14 @@ class HTTPTests(unittest.TestCase):
                             break
                         time.sleep(.05)
                     self.assertEqual(status['scan']['status'], 'done', status)
-                    self.assertEqual(status['enrich']['status'], 'idle')
                     rows = request_json('videos')
                     self.assertEqual(len(rows), 1)
                     video_id = rows[0]['id']
                     self.assertEqual(rows[0]['directory'], 'Sci-Fi Archive/Season One')
                     self.assertEqual(rows[0]['quality'], '72p · H.264')
                     self.assertEqual(rows[0]['playback'], 'direct')
+                    self.assertEqual(rows[0]['disk_size'], video.stat().st_blocks * 512)
+                    self.assertAlmostEqual(rows[0]['duration'], 2.0, places=2)
                     for query in ('Sci-Fi%20Archive/Season%20One%20h264', 'Catalog%20Alias/Shared%20Clip%2072p', '128x72%20x264'):
                         self.assertEqual([r['id'] for r in request_json('videos?q=' + query)], [video_id])
                     self.assertEqual(request_json('videos?q=transcoding'), [])

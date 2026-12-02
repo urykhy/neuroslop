@@ -13,6 +13,13 @@
     <string name="confirm_library">Play from this library?\n%1$s</string>
     <string name="connect_and_play">Connect and play</string>
     <string name="open_library">Open library</string>
+    <string name="floating_window">Floating window</string>
+    <string name="next_episode">Next episode</string>
+    <string name="play_video">Play video</string>
+    <string name="pause_playback">Pause playback</string>
+    <string name="pip_unavailable">Picture-in-picture is unavailable. Check this app’s picture-in-picture permission.</string>
+    <string name="pip_loading">Loading…</string>
+    <string name="pip_playback_error">Expand the player to see the error.</string>
     <string name="invalid_link">This is not a valid video library link.</string>
     <string name="loading_library">Loading from %1$s…</string>
     <string name="load_error">Could not open the video. Check the library address and Wi-Fi.\n%1$s</string>

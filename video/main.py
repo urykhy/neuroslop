@@ -12,7 +12,7 @@ from cherrypy.lib.static import serve_file, serve_fileobj
 from videolib.catalog import Catalog
 from videolib.compatibility import DEFAULT_CAPS, PLAYBACK_TESTS
 from videolib.config import Config
-from videolib.jobs import Enrichment, Job
+from videolib.jobs import Job
 from videolib.media import Media
 from videolib.saved_searches import SavedSearches
 from videolib.transcode import BusyError, Transcoder, shift_webvtt
@@ -68,7 +68,6 @@ class API:
         self.media = Media(self.catalog)
         self.config = config
         self.scan_job = Job(self.catalog.scan)
-        self.enrich_job = Job(Enrichment(self.catalog).run)
         self.transcoder = Transcoder(self.media, config)
         self.searches = SavedSearches(config.filename)
 
@@ -82,8 +81,8 @@ class API:
     @cherrypy.tools.json_out()
     def status(self):
         require_method('GET', 'HEAD')
-        return {'scan': self.scan_job.get(), 'enrich': self.enrich_job.get(), 'auto_next': self.config.auto_next,
-                'enrichment_enabled': self.config.enrich, 'transcoding_enabled': self.config.transcoding.enabled,
+        return {'scan': self.scan_job.get(), 'auto_next': self.config.auto_next,
+                'transcoding_enabled': self.config.transcoding.enabled,
                 'playback_tests': PLAYBACK_TESTS}
 
     @cherrypy.expose
@@ -95,18 +94,6 @@ class API:
             raise cherrypy.HTTPError(409, 'Scan already running.')
         cherrypy.response.status = 202
         return self.scan_job.get()
-
-    @cherrypy.expose
-    @cherrypy.tools.json_out()
-    @cherrypy.tools.json_in()
-    def enrich(self):
-        mutation()
-        if not self.config.enrich:
-            raise cherrypy.HTTPError(403, 'Enrichment is disabled in YAML.')
-        if not self.enrich_job.start():
-            raise cherrypy.HTTPError(409, 'Enrichment already running.')
-        cherrypy.response.status = 202
-        return self.enrich_job.get()
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
@@ -155,7 +142,7 @@ class API:
         except FileNotFoundError:
             probe = {'error': 'Video is unavailable. Check the media root and rescan.',
                      'mime': '', 'video': None, 'audio': [], 'subtitles': []}
-        fields = ('id', 'filename', 'title', 'year', 'series', 'genre', 'season', 'episode',
+        fields = ('id', 'filename', 'title', 'year', 'series', 'season', 'episode',
                   'episode_end', 'favorite', 'position', 'watched', 'finished')
         data = self.catalog.public(row)
         _, relative_path = self.catalog.relative_source(row)

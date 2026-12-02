@@ -46,7 +46,7 @@ def summarize(probe):
     video, audio = probe['video'], probe['audio']
     primary = next((track for track in audio if track.get('default')), audio[0] if audio else None)
     return {'mime': probe['mime'], 'codec': video['codec'], 'width': video.get('width'),
-            'height': video.get('height'), 'audio': sorted({track['codec'] for track in audio}),
+            'height': video.get('height'), 'duration': probe.get('duration'), 'audio': sorted({track['codec'] for track in audio}),
             'default_audio': primary['codec'] if primary else None}
 
 

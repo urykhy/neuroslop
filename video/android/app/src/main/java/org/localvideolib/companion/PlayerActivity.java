@@ -1,20 +1,37 @@
 package org.localvideolib.companion;
 
 import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Rational;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.OptIn;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -25,6 +42,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
@@ -33,6 +51,7 @@ import org.json.JSONException;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -40,6 +59,8 @@ import java.util.concurrent.Executors;
 public class PlayerActivity extends ComponentActivity {
     private static final long SAVE_INTERVAL_MS = 10_000;
     private static final long FIRST_FRAME_TIMEOUT_MS = 10_000;
+    private static final int PIP_TOGGLE = 1;
+    private static final int PIP_NEXT = 2;
     private final Handler main = new Handler(Looper.getMainLooper());
     // Keep progress posts ordered, and flush the old video before reading a new video.
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -62,13 +83,37 @@ public class PlayerActivity extends ComponentActivity {
     private TextView saveStatus;
     private Button action;
     private Button alternatives;
+    private ImageButton nextEpisode;
+    private ImageButton skipFailed;
+    private LinearLayout playerActions;
+    private TextView pipNotice;
     private Session session;
     private int loadVersion;
     private boolean foreground;
     private boolean destroyed;
     private boolean fullscreen;
+    private boolean pipAvailable;
+    private boolean inPip;
+    private boolean controlsVisible;
     private boolean renderedVideo;
     private boolean playbackFailed;
+    private String pipAction;
+    private final BroadcastReceiver pipControls = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!inPip || !pipAction.equals(intent.getAction())) return;
+            switch (intent.getIntExtra("command", 0)) {
+                case PIP_TOGGLE -> {
+                    if (session != null && !playbackFailed) {
+                        boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
+                        if (ended) player.seekToDefaultPosition();
+                        player.setPlayWhenReady(ended || !player.getPlayWhenReady());
+                    }
+                }
+                case PIP_NEXT -> openNext();
+                default -> { }
+            }
+        }
+    };
     private final OnBackPressedCallback exitFullscreen = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() { setFullscreen(false); }
     };
@@ -80,6 +125,11 @@ public class PlayerActivity extends ComponentActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        pipAvailable = getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        if (pipAvailable) {
+            pipAction = getPackageName() + ".PIP." + UUID.randomUUID();
+            ContextCompat.registerReceiver(this, pipControls, new IntentFilter(pipAction), ContextCompat.RECEIVER_NOT_EXPORTED);
+        }
         buildView();
         getOnBackPressedDispatcher().addCallback(this, exitFullscreen);
         player = new ExoPlayer.Builder(this).build();
@@ -90,7 +140,7 @@ public class PlayerActivity extends ComponentActivity {
             @Override public void onIsPlayingChanged(boolean isPlaying) {
                 main.removeCallbacks(ticker);
                 main.removeCallbacks(firstFrameTimeout);
-                playerView.setKeepScreenOn(isPlaying);
+                playerView.setKeepScreenOn(isPlaying && !inPip);
                 if (session == null) return;
                 if (isPlaying) {
                     if (renderedVideo) startSaving();
@@ -117,6 +167,7 @@ public class PlayerActivity extends ComponentActivity {
             }
 
             @Override public void onPlaybackStateChanged(int state) {
+                updatePipActions();
                 if (state != Player.STATE_ENDED || session == null || playbackFailed) return;
                 if (renderedVideo) checkpoint(true);
                 else playbackError(getString(R.string.no_video_picture));
@@ -131,6 +182,10 @@ public class PlayerActivity extends ComponentActivity {
             @Override public void onPlayerError(PlaybackException error) {
                 playbackError(getString(R.string.playback_error, error.getErrorCodeName()));
             }
+
+            @Override public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) { updatePipActions(); }
+
+            @Override public void onVideoSizeChanged(VideoSize size) { updatePipActions(); }
         });
         openIntent(getIntent());
     }
@@ -147,14 +202,26 @@ public class PlayerActivity extends ComponentActivity {
     }
 
     @Override protected void onStop() {
+        // Entering PiP pauses the activity without stopping it while the video is still visible.
         foreground = false;
         player.pause();
         checkpoint(player.getPlaybackState() == Player.STATE_ENDED);
         super.onStop();
     }
 
+    @Override public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration config) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, config);
+        inPip = isInPictureInPictureMode;
+        playerView.setUseController(!inPip);
+        playerView.setKeepScreenOn(!inPip && player.isPlaying());
+        updateChrome();
+        if (!inPip && session != null && !playbackFailed) playerView.showController();
+        updatePlayerActions();
+    }
+
     @Override protected void onDestroy() {
         destroyed = true;
+        if (pipAvailable) unregisterReceiver(pipControls);
         clearPlayer();
         playerView.setPlayer(null);
         player.release();
@@ -213,6 +280,7 @@ public class PlayerActivity extends ComponentActivity {
                     player.setMediaItem(mediaItem(link, episode), episode.startMillis());
                     player.setPlayWhenReady(foreground);
                     player.prepare();
+                    updatePlayerActions();
                 });
             } catch (IOException | JSONException ex) {
                 main.post(() -> {
@@ -220,6 +288,7 @@ public class PlayerActivity extends ComponentActivity {
                     setFullscreen(false);
                     status.setText(getString(R.string.load_error, ex.getMessage()));
                     showAction(R.string.retry_video, () -> load(link));
+                    if (inPip) pipNotice.setText(R.string.pip_playback_error);
                 });
             }
         });
@@ -248,6 +317,7 @@ public class PlayerActivity extends ComponentActivity {
         player.clearMediaItems();
         playerView.setKeepScreenOn(false);
         playerView.setVisibility(View.GONE);
+        updatePlayerActions();
     }
 
     private void startSaving() {
@@ -283,6 +353,7 @@ public class PlayerActivity extends ComponentActivity {
                         load(new PlaybackLink(active.link().origin(), releases.get(index).id())))
                     .setNegativeButton(android.R.string.cancel, null).show());
         }
+        updatePlayerActions();
     }
 
     private void checkpoint(boolean finished) {
@@ -300,9 +371,7 @@ public class PlayerActivity extends ComponentActivity {
                     PlaybackUpdates.notifySaved(active.link().origin());
                     if (destroyed || session != active || !active.progress().isLatest(checkpoint)) return;
                     saveStatus.setText("");
-                    if (checkpoint.finished() && active.episode().nextId() != null) {
-                        load(new PlaybackLink(active.link().origin(), active.episode().nextId()));
-                    }
+                    if (checkpoint.finished() && active.episode().autoNext()) openNext();
                 });
             } catch (IOException | JSONException ex) {
                 main.post(() -> {
@@ -321,6 +390,73 @@ public class PlayerActivity extends ComponentActivity {
         });
     }
 
+    private void openNext() {
+        Session active = session;
+        if (active == null || active.episode().nextId() == null) return;
+        // load() checkpoints the current file, but only natural playback completion marks it finished.
+        load(new PlaybackLink(active.link().origin(), active.episode().nextId()));
+    }
+
+    private PictureInPictureParams pipParams(boolean entering) {
+        VideoSize size = player.getVideoSize();
+        float ratio = size.width > 0 && size.height > 0 ? size.width * size.pixelWidthHeightRatio / size.height : 16f / 9;
+        if (!Float.isFinite(ratio) || ratio <= 0) ratio = 16f / 9;
+        // Stay inside Android's supported range even with very wide or tall source files.
+        var params = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(Math.round(1000 * Math.max(.42f, Math.min(2.38f, ratio))), 1000));
+        if (entering) {
+            View surface = playerView.getVideoSurfaceView();
+            Rect bounds = new Rect();
+            if (surface != null && surface.getGlobalVisibleRect(bounds)) params.setSourceRectHint(bounds);
+        }
+        var actions = new ArrayList<RemoteAction>();
+        if (session != null) {
+            if (!playbackFailed) {
+                boolean pause = player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED;
+                actions.add(pipButton(PIP_TOGGLE, pause ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                        pause ? R.string.pause_playback : R.string.play_video));
+            }
+            if (session.episode().nextId() != null) {
+                actions.add(pipButton(PIP_NEXT, android.R.drawable.ic_media_next, R.string.next_episode));
+            }
+        }
+        return params.setActions(actions).build();
+    }
+
+    private RemoteAction pipButton(int command, int icon, int title) {
+        Intent intent = new Intent(pipAction).setPackage(getPackageName()).putExtra("command", command);
+        var pending = PendingIntent.getBroadcast(this, command, intent, PendingIntent.FLAG_IMMUTABLE);
+        String label = getString(title);
+        return new RemoteAction(Icon.createWithResource(this, icon), label, label, pending);
+    }
+
+    private void enterFloatingWindow() {
+        if (!pipAvailable || session == null || playbackFailed || inPip) return;
+        playerView.hideController();
+        try {
+            if (enterPictureInPictureMode(pipParams(true))) return;
+        } catch (IllegalStateException | IllegalArgumentException ignored) {
+            // Android can deny picture-in-picture while another activity is opening or in restricted modes.
+        }
+        playerView.showController();
+        Toast.makeText(this, R.string.pip_unavailable, Toast.LENGTH_SHORT).show();
+    }
+
+    private void updatePipActions() {
+        if (inPip && !destroyed && !isFinishing()) setPictureInPictureParams(pipParams(false));
+    }
+
+    private void updatePlayerActions() {
+        boolean hasNext = session != null && session.episode().nextId() != null;
+        nextEpisode.setVisibility(hasNext ? View.VISIBLE : View.GONE);
+        skipFailed.setVisibility(playbackFailed && hasNext && !inPip ? View.VISIBLE : View.GONE);
+        playerActions.setVisibility(controlsVisible && !inPip && session != null && !playbackFailed && (hasNext || pipAvailable)
+                ? View.VISIBLE : View.GONE);
+        pipNotice.setVisibility(inPip && (session == null || playbackFailed) ? View.VISIBLE : View.GONE);
+        pipNotice.setText(playbackFailed ? R.string.pip_playback_error : R.string.pip_loading);
+        updatePipActions();
+    }
+
     private TextView addText(LinearLayout layout, int size) {
         TextView text = new TextView(this);
         text.setTextSize(size);
@@ -333,10 +469,10 @@ public class PlayerActivity extends ComponentActivity {
         layout.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(12 * getResources().getDisplayMetrics().density);
         ViewCompat.setOnApplyWindowInsetsListener(layout, (view, insets) -> {
-            int types = WindowInsetsCompat.Type.displayCutout();
-            if (!fullscreen) types |= WindowInsetsCompat.Type.systemBars();
+            int types = inPip ? 0 : WindowInsetsCompat.Type.displayCutout();
+            if (!fullscreen && !inPip) types |= WindowInsetsCompat.Type.systemBars();
             var edges = insets.getInsets(types);
-            int gap = fullscreen ? 0 : pad;
+            int gap = fullscreen || inPip ? 0 : pad;
             view.setPadding(gap + edges.left, gap + edges.top, gap + edges.right, gap + edges.bottom);
             return insets;
         });
@@ -351,6 +487,9 @@ public class PlayerActivity extends ComponentActivity {
         alternatives = new Button(this);
         alternatives.setText(R.string.choose_release);
         header.addView(alternatives);
+        skipFailed = iconControl(R.drawable.ic_next_episode, R.string.next_episode, this::openNext);
+        skipFailed.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        header.addView(skipFailed);
         if (!openedByLibrary()) {
             Button library = new Button(this);
             library.setText(R.string.open_library);
@@ -367,22 +506,60 @@ public class PlayerActivity extends ComponentActivity {
         playerView.setShowNextButton(false);
         playerView.setShowPreviousButton(false);
         playerView.setFullscreenButtonClickListener(this::setFullscreen);
-        layout.addView(playerView, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        FrameLayout surface = new FrameLayout(this);
+        surface.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
+        pipNotice = new TextView(this);
+        pipNotice.setGravity(Gravity.CENTER);
+        surface.addView(pipNotice, new FrameLayout.LayoutParams(-1, -1));
+        playerActions = new LinearLayout(this);
+        playerActions.setGravity(Gravity.END);
+        ImageButton floating = iconControl(R.drawable.ic_floating_window, R.string.floating_window, this::enterFloatingWindow);
+        floating.setVisibility(pipAvailable ? View.VISIBLE : View.GONE);
+        playerActions.addView(floating, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        nextEpisode = iconControl(R.drawable.ic_next_episode, R.string.next_episode, this::openNext);
+        playerActions.addView(nextEpisode, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        surface.addView(playerActions, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        playerView.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) visibility -> {
+            controlsVisible = visibility == View.VISIBLE;
+            updatePlayerActions();
+        });
+        updatePlayerActions();
+        layout.addView(surface, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(layout);
+    }
+
+    private int dp(int size) {
+        return Math.round(size * getResources().getDisplayMetrics().density);
+    }
+
+    private ImageButton iconControl(int icon, int text, Runnable click) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(icon);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setBackgroundResource(R.drawable.player_icon_background);
+        button.setContentDescription(getString(text));
+        button.setTooltipText(getString(text));
+        button.setOnClickListener(view -> click.run());
+        return button;
     }
 
     private void setFullscreen(boolean enabled) {
         if (fullscreen == enabled) return;
         fullscreen = enabled;
-        exitFullscreen.setEnabled(enabled);
-        header.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        layout.setBackgroundColor(enabled ? Color.BLACK : Color.TRANSPARENT);
         playerView.setFullscreenButtonState(enabled);
+        updateChrome();
+    }
+
+    private void updateChrome() {
+        exitFullscreen.setEnabled(fullscreen && !inPip);
+        header.setVisibility(fullscreen || inPip ? View.GONE : View.VISIBLE);
+        layout.setBackgroundColor(fullscreen || inPip ? Color.BLACK : Color.TRANSPARENT);
         var bars = WindowCompat.getInsetsController(getWindow(), layout);
-        if (enabled) {
+        if (!inPip && fullscreen) {
             bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             bars.hide(WindowInsetsCompat.Type.systemBars());
-        } else {
+        } else if (!inPip) {
             bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
             bars.show(WindowInsetsCompat.Type.systemBars());
         }

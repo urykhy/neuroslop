@@ -38,6 +38,7 @@ public class LibraryApiTest {
         assertEquals("Sample S01E01.mp4", result.title());
         assertEquals(12_345, result.startMillis());
         assertEquals(NEXT, result.nextId());
+        assertTrue(result.autoNext());
         assertEquals(1, result.subtitles().size());
         assertEquals(origin + "/api/subtitle/" + FIRST + "/s0", result.subtitles().get(0).url());
         assertEquals(1, result.alternatives().size());
@@ -46,12 +47,21 @@ public class LibraryApiTest {
         assertEquals("/api/status", server.takeRequest().getPath());
     }
 
-    @Test public void obeysDisabledAutoNextAndDoesNotSeekBeyondDuration() throws Exception {
+    @Test public void retainsManualNextWhenAutoNextIsDisabled() throws Exception {
         episode(90);
         server.enqueue(new MockResponse().setBody("{\"auto_next\":false}"));
         var result = api.episode(FIRST);
         assertEquals(0, result.startMillis());
+        assertEquals(NEXT, result.nextId());
+        assertFalse(result.autoNext());
+    }
+
+    @Test public void rejectsASelfReferentialNextEpisode() throws Exception {
+        episode(12, FIRST);
+        var result = api.episode(FIRST);
         assertNull(result.nextId());
+        assertFalse(result.autoNext());
+        assertEquals(1, server.getRequestCount());
     }
 
     @Test public void postsResumeAndCompletionToExistingProgressEndpoint() throws Exception {
@@ -70,6 +80,10 @@ public class LibraryApiTest {
     }
 
     private void episode(double position) {
+        episode(position, NEXT);
+    }
+
+    private void episode(double position, String next) {
         server.enqueue(new MockResponse().setBody("""
                 {"filename":"Sample S01E01.mp4", "position":%s, "next_id":"%s", "variants":[
                   {"id":"%s", "source":"media/Sample S01E01.mp4"},
@@ -80,6 +94,6 @@ public class LibraryApiTest {
                     {"id":"s0", "supported":true, "language":"en"},
                     {"id":"e1", "supported":false, "language":"en"}]
                 }}
-                """.formatted(position, NEXT, FIRST, NEXT)));
+                """.formatted(position, next, FIRST, NEXT)));
     }
 }

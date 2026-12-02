@@ -1,17 +1,12 @@
-import io
-import json
 import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.error import HTTPError
-from email.message import Message
 from unittest.mock import patch
 
 from videolib.catalog import Catalog
 from videolib.compatibility import DEFAULT_CAPS, compatibility, quality
 from videolib.config import Config
-from videolib.jobs import Enrichment
 from videolib.names import parse
 
 
@@ -203,11 +198,14 @@ class CatalogTests(unittest.TestCase):
         with self.catalog.connect() as db:
             db.execute('ALTER TABLE videos DROP COLUMN episode_end')
             db.execute('ALTER TABLE videos DROP COLUMN media_info')
+            db.execute('ALTER TABLE videos DROP COLUMN disk_size')
+            db.execute('UPDATE videos SET size=123')
             db.execute('DROP TABLE video_search')
             db.execute('CREATE VIRTUAL TABLE video_search USING fts5(video_id,filenames,title,year,genre,series)')
         migrated = Catalog(self.config)
         self.assertIsNone(migrated.get(video['id'])['episode_end'])
-        self.assertEqual(migrated.list('Older/Collection')[0]['id'], video['id'])
+        legacy = migrated.list('Older/Collection')[0]
+        self.assertEqual((legacy['id'], legacy['disk_size'], legacy['duration']), (video['id'], 123, None))
         self.assertEqual(migrated.list('-transcoding'), [])
         migrated.scan()
         stored = migrated.list(view='resume')[0]
@@ -248,8 +246,8 @@ class CatalogTests(unittest.TestCase):
                          {renamed['filename'], *(Path(name).name for name in paths[2:7])})
 
     def test_moonligthing_is_a_series_episode_and_cyrillic_titles_split(self):
-        example = Config.load(Path(__file__).resolve().parents[1] / 'config.example.yaml')
-        catalog = Catalog(Config(self.config.roots, self.config.data, title_overrides=example.title_overrides))
+        overrides = dict.fromkeys(('LunnyiSvet', 'Moonligthing', 'Moonlighting'), 'Детективное агенство Лунный Свет')
+        catalog = Catalog(Config(self.config.roots, self.config.data, title_overrides=overrides))
         filename = 'Moonligthing s5e13 Lunar Eclipse.rus.berg..avi'
         for name in (filename, 'Moonlighting.S05E12.avi', 'LunnyiSvet.S05E11.avi',
                      'LunnyiSvet.S05E10.avi', 'ИмПокоряетсяНебо (1963).avi'):
@@ -412,40 +410,22 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([r['filename'] for r in rows], files[::-1])
         self.assertEqual({r['series'] for r in rows}, {'My Collection'})
 
-    def test_enrichment_cache_and_global_throttle(self):
-        (self.root / 'Movie.2020.mp4').touch()
-        (self.other / 'Show S01E03.mp4').touch()
-        self.catalog.scan()
-        starts = []
-        now = 0
-
-        def sleep(seconds):
-            nonlocal now
-            now += seconds
-
-        def request(req, *, timeout):
-            starts.append((now, req.host))
-            if len(starts) == 1:
-                headers = Message()
-                headers['Retry-After'] = '7'
-                raise HTTPError(req.full_url, 429, 'rate-limited', headers, io.BytesIO())
-            if req.host == 'api.tvmaze.com':
-                payload = [{'show': {'name': 'Show', 'genres': ['Comedy'], 'premiered': '1998-01-01'}}]
-            else:
-                payload = {'results': {'bindings': [{'date': {'value': '2020-11-01'}, 'genres': {'value': 'Horror'}}]}}
-            return io.BytesIO(json.dumps(payload).encode())
-
-        job = Enrichment(self.catalog, request=request, clock=lambda: now, sleep=sleep)
-        self.assertIsNone(self.catalog.list('Movie')[0]['genre'])
-        job.run(lambda **_: None)
-        self.assertEqual([at for at, _ in starts], [0, 7, 12])
-        self.assertEqual({host for _, host in starts}, {'query.wikidata.org', 'api.tvmaze.com'})
-        self.assertEqual(self.catalog.list('Horror')[0]['title'], 'Movie')
-        self.assertEqual(self.catalog.list('Comedy')[0]['year'], 1998)
-        self.catalog.scan()
-        job.run(lambda **_: None)
-        self.assertEqual(len(starts), 3)
-        self.assertEqual(self.catalog.list('Comedy')[0]['year'], 1998)
+    def test_catalog_lists_scanned_disk_size_and_duration_once_per_file(self):
+        video = self.root / 'Movie.2020.mp4'
+        video.write_bytes(b'fixture')
+        os.link(video, self.other / 'Movie Alias.mp4')
+        (self.root / 'Unknown Runtime.mp4').touch()
+        probe = {'mime': 'video/mp4', 'video': {'codec': 'h264', 'width': 640, 'height': 360},
+                 'audio': [], 'duration': 90.75}
+        with patch('videolib.catalog.Media.probe', return_value=probe) as inspect:
+            self.catalog.scan()
+            self.assertEqual(inspect.call_count, 1)
+        movie, unknown = self.catalog.list()
+        info = video.stat()
+        size = info.st_blocks * 512 if hasattr(info, 'st_blocks') else info.st_size
+        self.assertEqual((movie['disk_size'], movie['duration'], movie['year']), (size, 90.75, 2020))
+        self.assertEqual((unknown['disk_size'], unknown['duration']), (0, None))
+        self.assertEqual(self.catalog.list('Movie Alias')[0]['id'], movie['id'])
 
 
 class NamingTests(unittest.TestCase):
@@ -511,6 +491,12 @@ class PlaybackTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_example_configurations_load(self):
+        project = Path(__file__).resolve().parents[1]
+        self.assertEqual(Config.load(project / 'config.example.yaml').host, '127.0.0.1')
+        container = Config.load(project / 'config.docker.yaml')
+        self.assertEqual((container.roots, container.data, container.host), ((Path('/media'),), Path('/data'), '0.0.0.0'))
+
     def test_load_and_reject_overlap(self):
         with TemporaryDirectory() as tmp:
             config = Path(tmp) / 'config.yaml'
@@ -518,7 +504,7 @@ class ConfigTests(unittest.TestCase):
             settings = Config.load(config)
             self.assertEqual(settings.port, 8765)
             self.assertEqual(settings.roots, (config.parent / 'media', config.parent / 'more'))
-            self.assertTrue(settings.enrich)
+            self.assertFalse(hasattr(settings, 'enrich'))
             config.write_text('media_roots: [./media]\ndata_dir: ./media/state\n')
             with self.assertRaises(ValueError):
                 Config.load(config)
