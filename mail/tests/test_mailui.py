@@ -3,12 +3,14 @@ import hashlib
 import json
 import shutil
 import smtplib
+import sqlite3
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from io import BytesIO
@@ -403,6 +405,23 @@ class StorageTests(Fixture):
         self.assertEqual(yaml.safe_load(self.config.read_text())['unknown_option'], 'preserved')
         self.assertEqual(Settings(self.config).searches(), {'Russian PDFs': 'отп from:ali'})
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+
+    def test_existing_fts_index_is_reused_on_open(self):
+        self.ingest('Archive', 1, 'Vacation plan', 10, pdf=True)
+        mid = self.id('Vacation plan')
+        # Use the exact FTS5 declaration from previous releases. Put a term only in
+        # the index so rebuilding it from message/attachment rows would lose it.
+        with closing(sqlite3.connect(self.settings.database)) as db, db:
+            db.execute('DROP TABLE mail_index')
+            db.execute('CREATE VIRTUAL TABLE "mail_index" USING fts5(subject, sender, recipients, body, pdf_text)')
+            db.execute('INSERT INTO mail_index(rowid, subject, sender, recipients, body, pdf_text) VALUES (?, ?, ?, ?, ?, ?)',
+                       (mid, 'Vacation plan', 'Alice', 'Bob', 'Test body', 'ОТПУСК'))
+
+        self.store = Store(Settings(self.config))
+        self.assertEqual(self.subjects(query='from:ali subject:"vacation plan" отп'), ['Vacation plan'])
+        self.store.finish_ocr(mid, 0, 'replacement text')
+        self.assertEqual(self.subjects(query='отп'), [])
+        self.assertEqual(self.subjects(query='replacement'), ['Vacation plan'])
 
     def test_original_headers_keep_order_repeats_and_folding(self):
         raw = (b'Received: first\r\nReceived: second\r\n\tcontinuation\r\n'

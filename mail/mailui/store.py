@@ -1,11 +1,10 @@
 import json
 import logging
 import os
+import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
-
-from locasticsearch import Locasticsearch
 
 from .message import fingerprint, parse
 from .search import search_filter
@@ -22,11 +21,9 @@ class Store:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
-        client = Locasticsearch(str(self.path))
-        try:
-            db = client.db
+        with closing(self._connect()) as db:
             db.execute('PRAGMA journal_mode=WAL')
-            client.indices.create('mail_index', body={'mappings': {'properties': {key: {'type': 'text'} for key in INDEX_FIELDS}}})
+            db.execute(f'CREATE VIRTUAL TABLE IF NOT EXISTS mail_index USING fts5({", ".join(INDEX_FIELDS)})')
             db.executescript('''
               CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, digest TEXT NOT NULL UNIQUE, raw BLOB NOT NULL,
@@ -58,12 +55,15 @@ class Store:
             if not any(row['name'] == 'size_bytes' for row in db.execute('PRAGMA table_info(attachments)')):
                 db.execute('ALTER TABLE attachments ADD COLUMN size_bytes INTEGER')
                 db.commit()
-        finally:
-            client.db.close()
+
+    def _connect(self):
+        db = sqlite3.connect(self.path)
+        db.row_factory = sqlite3.Row
+        return db
 
     @contextmanager
     def transaction(self, write=False):
-        db = Locasticsearch(str(self.path)).db
+        db = self._connect()
         try:
             db.create_function('mail_sort_key', 1, str.casefold, deterministic=True)
             db.execute('PRAGMA foreign_keys=ON')

@@ -7,8 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from locasticsearch import Locasticsearch
-
 from .compatibility import DEFAULT_CAPS, compatibility, quality, summarize
 from .config import inside
 from .media import Media
@@ -16,7 +14,6 @@ from .names import group_catalog, key, parse, words
 
 
 EXTENSIONS = frozenset('.mp4 .m4v .webm .mkv .avi .mov .mpg .mpeg .ts .m2ts .ogv .ogg .wmv .flv .asf .3gp .vob'.split())
-INDEX = 'video_search'
 INDEX_FIELDS = ('video_id', 'filenames', 'title', 'year', 'series', 'paths', 'quality')
 
 
@@ -25,45 +22,40 @@ class Catalog:
         self.config = config
         config.data.mkdir(parents=True, exist_ok=True)
         self.database = str(config.data / 'catalog.sqlite3')
-        engine = Locasticsearch(database=self.database)
-        try:
-            with engine.db:
-                engine.db.execute('PRAGMA journal_mode=WAL')
-                engine.db.executescript('''
-                    CREATE TABLE IF NOT EXISTS videos (
-                        id TEXT PRIMARY KEY, dev INTEGER NOT NULL, ino INTEGER NOT NULL,
-                        path TEXT NOT NULL, aliases TEXT NOT NULL, active INTEGER NOT NULL,
-                        size INTEGER NOT NULL, disk_size INTEGER, mtime INTEGER NOT NULL,
-                        title TEXT NOT NULL, year INTEGER, season INTEGER, episode INTEGER,
-                        series TEXT, group_id TEXT, episode_end INTEGER, media_info TEXT,
-                        UNIQUE(dev, ino)
-                    );
-                    CREATE INDEX IF NOT EXISTS videos_group ON videos(group_id,active);
-                    DROP INDEX IF EXISTS videos_lookup;
-                    CREATE TABLE IF NOT EXISTS state (
-                        id TEXT PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0,
-                        position REAL NOT NULL DEFAULT 0, finished INTEGER NOT NULL DEFAULT 0,
-                        watched TEXT
-                    );
-                    CREATE TABLE IF NOT EXISTS cache (
-                        namespace TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
-                        PRIMARY KEY(namespace, key)
-                    );
-                ''')
-                columns = {column[1] for column in engine.db.execute('PRAGMA table_info(videos)')}
-                if 'episode_end' not in columns:
-                    engine.db.execute('ALTER TABLE videos ADD COLUMN episode_end INTEGER')
-                if 'media_info' not in columns:
-                    engine.db.execute('ALTER TABLE videos ADD COLUMN media_info TEXT')
-                if 'disk_size' not in columns:
-                    engine.db.execute('ALTER TABLE videos ADD COLUMN disk_size INTEGER')
-                fields = tuple(column[1] for column in engine.db.execute('PRAGMA table_info(video_search)'))
-                if fields != INDEX_FIELDS:
-                    engine.indices.delete(INDEX)
-                    engine.indices.create(INDEX, {'mappings': {'properties': dict.fromkeys(INDEX_FIELDS, {'type': 'text'})}})
-                    self.reindex(engine.db)
-        finally:
-            engine.db.close()
+        with self.connect() as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.executescript('''
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS videos (
+                    id TEXT PRIMARY KEY, dev INTEGER NOT NULL, ino INTEGER NOT NULL,
+                    path TEXT NOT NULL, aliases TEXT NOT NULL, active INTEGER NOT NULL,
+                    size INTEGER NOT NULL, disk_size INTEGER, mtime INTEGER NOT NULL,
+                    title TEXT NOT NULL, year INTEGER, season INTEGER, episode INTEGER,
+                    series TEXT, group_id TEXT, episode_end INTEGER, media_info TEXT,
+                    UNIQUE(dev, ino)
+                );
+                CREATE INDEX IF NOT EXISTS videos_group ON videos(group_id,active);
+                DROP INDEX IF EXISTS videos_lookup;
+                CREATE TABLE IF NOT EXISTS state (
+                    id TEXT PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0,
+                    position REAL NOT NULL DEFAULT 0, finished INTEGER NOT NULL DEFAULT 0,
+                    watched TEXT
+                );
+                CREATE TABLE IF NOT EXISTS cache (
+                    namespace TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                    PRIMARY KEY(namespace, key)
+                );
+            ''')
+            columns = {column['name'] for column in db.execute('PRAGMA table_info(videos)')}
+            for name, kind in (('episode_end', 'INTEGER'), ('media_info', 'TEXT'), ('disk_size', 'INTEGER')):
+                if name not in columns:
+                    db.execute(f'ALTER TABLE videos ADD COLUMN {name} {kind}')
+            # Existing databases already use the same SQLite FTS5 table.
+            fields = tuple(column['name'] for column in db.execute('PRAGMA table_info(video_search)'))
+            if fields != INDEX_FIELDS:
+                db.execute('DROP TABLE IF EXISTS video_search')
+                db.execute(f'CREATE VIRTUAL TABLE video_search USING fts5({", ".join(INDEX_FIELDS)})')
+                self.reindex(db)
 
     @contextmanager
     def connect(self):
@@ -175,8 +167,6 @@ class Catalog:
         report(scanned=len(found), warnings=[f'Root unavailable or incomplete: {root}' for root in sorted(incomplete)])
 
     def reindex(self, db):
-        # Locasticsearch 0.0.3 builds SQL from user strings; use bound parameters
-        # for documents and queries against the FTS5 index its API created.
         db.execute('DELETE FROM video_search')
         def documents():
             sql = 'SELECT id,path,aliases,title,year,series,media_info FROM videos WHERE active=1'

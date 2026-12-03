@@ -7,7 +7,6 @@ requires-python = ">=3.13"
 dependencies = [
     "cherrypy>=18.10.0",
     "imapclient>=4.3.0",
-    "locasticsearch>=0.0.3",
     "pytesseract>=0.3.13",
     "pyyaml>=6.0.4",
 ]

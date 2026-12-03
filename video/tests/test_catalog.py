@@ -36,6 +36,27 @@ class CatalogTests(unittest.TestCase):
         self.config = Config((self.root, self.other), folder / 'data')
         self.catalog = Catalog(self.config)
 
+    def test_existing_fts_index_is_reused_and_an_old_index_is_rebuilt(self):
+        (self.root / 'Indexed clip.mp4').touch()
+        self.catalog.scan()
+        video_id = self.catalog.list('index cli')[0]['id']
+        self.catalog.favorite(video_id, True)
+        self.catalog.progress(video_id, 12, False, '2026-01-01T00:00:00Z')
+        self.catalog.cache('test', 'key', {'keep': True})
+
+        # Locasticsearch produced this same schema, so opening the catalog needs no rebuild.
+        with patch.object(Catalog, 'reindex', side_effect=AssertionError('unexpected rebuild')):
+            reopened = Catalog(self.config)
+        self.assertEqual(reopened.list('index cli')[0]['id'], video_id)
+
+        with reopened.connect() as db:
+            db.execute('DROP TABLE video_search')
+            db.execute('CREATE VIRTUAL TABLE video_search USING fts5(video_id, title)')
+        reopened = Catalog(self.config)
+        row = reopened.list('index cli', view='resume')[0]
+        self.assertEqual((row['id'], row['favorite'], row['position']), (video_id, 1, 12))
+        self.assertEqual(reopened.cached('test', 'key'), {'keep': True})
+
     def test_all_supplied_names_parse_and_queue(self):
         for a, b, title, year, episodes in FIXTURES:
             with self.subTest(filename=a):

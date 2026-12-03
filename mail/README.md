@@ -1,6 +1,6 @@
 # Mailbox
 
-Mailbox is a single-account desktop mail client for Debian 13. Its Svelte UI is based on `project-bolt-sb1-sg1ze6ch.zip`, served by CherryPy on an automatically selected `127.0.0.1` port, and displayed in a pywebview GTK window. Mail is indexed locally in a Locasticsearch-backed SQLite database. No sign-in screen or separate search service is needed.
+Mailbox is a single-account desktop mail client for Debian 13. Its Svelte UI is based on `project-bolt-sb1-sg1ze6ch.zip`, served by CherryPy on an automatically selected `127.0.0.1` port, and displayed in a pywebview GTK window. Mail is indexed locally using SQLite FTS5. Existing databases and search indexes work without a migration or reindex. No sign-in screen or separate search service is needed.
 
 ## Debian setup
 
@@ -198,4 +198,4 @@ npm --prefix ui run build
 xvfb-run -a .venv/bin/python -m tests.desktop_smoke
 ```
 
-The tests exercise actual Locasticsearch persistence, the CherryPy API, the native OCR tools (also requires the DejaVu Sans test font from `fonts-dejavu-core`), and the desktop workflow. IMAP and SMTP service tests use test doubles and do not need or use credentials for a live account.
+The tests exercise SQLite persistence and FTS5 search, the CherryPy API, the native OCR tools (also requires the DejaVu Sans test font from `fonts-dejavu-core`), and the desktop workflow. IMAP and SMTP service tests use test doubles and do not need or use credentials for a live account.
