@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Mailbox
-Comment=Read and send mail
-Exec=mailbox
-Icon=mailbox
-Terminal=false
-Categories=Network;Email;

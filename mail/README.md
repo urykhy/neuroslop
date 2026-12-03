@@ -26,33 +26,6 @@ install -m 600 config.example.yaml config.yaml  # First run only; this overwrite
 
 Use `--config /path/to/config.yaml` for another file. Keep the YAML private: it contains mail credentials. Don't commit it. Restart after manually editing configuration. Search folders created, edited, or deleted in the UI are written back atomically; YAML comments and formatting may change on a save. The database path is relative to the YAML file by default. Back up both files if you want to preserve local mail and settings.
 
-### Build an AppImage
-
-On Debian 13, install Node.js/npm, [uv](https://docs.astral.sh/uv/), and the official [appimagetool](https://github.com/AppImage/appimagetool/releases) for your architecture. Make `appimagetool` executable and put it on `PATH`, or set `APPIMAGETOOL` to its path. Install the build inputs and run:
-
-```sh
-sudo apt-get update
-sudo apt-get install -y ca-certificates fonts-dejavu-core fonts-dejavu-mono \
-  g++ imagemagick libpoppler-private-dev patchelf poppler-data poppler-utils \
-  tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-rus
-./scripts/build-appimage.sh
-```
-
-The script builds from the frontend and Python lockfiles and writes `dist/Mailbox-<version>-<arch>.AppImage` plus a SHA-256 checksum (`OUTPUT_DIR` overrides `dist/`). Build natively for `x86_64` or `aarch64`. The image bundles the frontend, Python and its dependencies, Poppler and PDF data, Tesseract and its English/Russian/OSD data, fonts, and public TLS roots. It targets Linux with glibc 2.41 or newer (Debian 13 baseline). No browser is bundled: the AppImage opens your default browser, and `--headless` does not launch a browser. Private config, credentials, and mail data stay outside the image.
-
-For a new setup, run these commands with the built AppImage filename. The config is created with private permissions and will not overwrite an existing one:
-
-```sh
-image=./dist/Mailbox-0.1.1-x86_64.AppImage
-config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/mailbox
-mkdir -p "$config_dir"
-(umask 077; set -C; "$image" --example-config > "$config_dir/config.yaml")
-# Edit config.yaml with your mail settings, then launch:
-"$image"
-```
-
-To keep an existing configuration and database, use `"$image" --config /absolute/path/to/config.yaml` instead. If FUSE is unavailable, set `APPIMAGE_EXTRACT_AND_RUN=1` for interactive use. For a supervised headless service without FUSE, extract the image with `--appimage-extract` into a dedicated directory and run `squashfs-root/AppRun --headless` directly so the supervisor can signal the service process.
-
 ### Headless service
 
 Run `.venv/bin/python main.py --headless --config config.yaml` to keep IMAP polling, OCR, and the HTTP service running without importing desktop or browser-launch modules. `--serve` is an alias. For a headless-only source install, use `uv sync --locked` without the `desktop` extra and skip the GTK/WebKit packages. The process stays in the foreground and prints the URL for opening the interface in a browser. Set the listening address and port in YAML:
