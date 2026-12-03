@@ -1,6 +1,8 @@
-"""Compile Mailbox search syntax to parameterized predicates over mail_index."""
+"""Compile Mailbox search syntax to parameterized SQLite FTS5 predicates."""
 
 import re
+
+from .morphology import russian_lemma
 
 
 FIELDS = {'from': 'sender', 'to': 'recipients', 'subject': 'subject'}
@@ -23,7 +25,9 @@ def _tokens(query):
                 continue
             literal = '"' + value.replace('"', '""') + '"'
             qualifier = FIELDS[field.lower()] + ':' if field else ''
-            yield 'term', qualifier + literal + ('*' if phrase is None else '')
+            prefix = qualifier + literal + ('*' if phrase is None else '')
+            lemma = russian_lemma(word) if word else None
+            yield 'term', ('lemma', (prefix, f'{qualifier}"{lemma}"')) if lemma else prefix
 
 
 class _Parser:
@@ -78,6 +82,9 @@ def _compile(node):
     if isinstance(node, str):
         return node
     operator, children = node
+    if operator == 'lemma':
+        return ('''m.id IN (SELECT rowid FROM mail_index WHERE mail_index MATCH ?
+                            UNION ALL SELECT rowid FROM mail_index_ru WHERE mail_index_ru MATCH ?)''', children)
     parts = [_compile(child) for child in children]
     if operator != 'NOT' and all(isinstance(part, str) for part in parts):
         return '(' + f' {operator} '.join(parts) + ')'

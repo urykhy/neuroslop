@@ -412,16 +412,42 @@ class StorageTests(Fixture):
         # Use the exact FTS5 declaration from previous releases. Put a term only in
         # the index so rebuilding it from message/attachment rows would lose it.
         with closing(sqlite3.connect(self.settings.database)) as db, db:
+            db.execute('DROP TABLE mail_index_ru')
             db.execute('DROP TABLE mail_index')
             db.execute('CREATE VIRTUAL TABLE "mail_index" USING fts5(subject, sender, recipients, body, pdf_text)')
             db.execute('INSERT INTO mail_index(rowid, subject, sender, recipients, body, pdf_text) VALUES (?, ?, ?, ?, ?, ?)',
-                       (mid, 'Vacation plan', 'Alice', 'Bob', 'Test body', 'ОТПУСК'))
+                       (mid, 'Vacation plan', 'Alice', 'Bob', 'Test body', 'письмами'))
 
         self.store = Store(Settings(self.config))
-        self.assertEqual(self.subjects(query='from:ali subject:"vacation plan" отп'), ['Vacation plan'])
+        self.assertEqual(self.subjects(query='from:ali subject:"vacation plan" письм'), ['Vacation plan'])
+        self.assertEqual(self.subjects(query='письмо'), ['Vacation plan'])
         self.store.finish_ocr(mid, 0, 'replacement text')
-        self.assertEqual(self.subjects(query='отп'), [])
+        self.assertEqual(self.subjects(query='письмо'), [])
         self.assertEqual(self.subjects(query='replacement'), ['Vacation plan'])
+
+    def test_russian_inflections_respect_fields_quotes_and_boolean_search(self):
+        self.ingest('Archive', 1, 'Работа с договорами', 10, body='Письмами с отчётом.', pdf=True)
+        self.ingest('INBOX', 1, 'Other mail', 20, body='Читаю договоры.')
+        self.assertEqual(self.subjects(query='subject:договор'), ['Работа с договорами'])
+        self.assertEqual(self.subjects(query='subject:догов'), ['Работа с договорами'])
+        self.assertEqual(self.subjects(query='subject:"договор"'), [])
+        self.assertEqual(self.subjects(query='subject:"с договорами"'), ['Работа с договорами'])
+        self.assertEqual(self.subjects(query='subject:письмо'), [])
+        self.assertEqual(self.subjects(query='from:ali (письмо OR vacation) отчет'), ['Работа с договорами'])
+        self.assertEqual(self.subjects(query='договор NOT письмо'), ['Other mail'])
+        self.assertEqual(self.subjects(query='переезд'), [])
+
+        mid = self.id('Работа с договорами')
+        self.store.finish_ocr(mid, 0, 'Подготовка к переезду')
+        self.settings.save_search('Relocation', 'переезд')
+        self.assertEqual(self.subjects('search', 'Relocation', self.settings.searches()['Relocation']), ['Работа с договорами'])
+        self.assertEqual(self.store.storage_stats()['search_folders']['Relocation']['message_count'], 1)
+
+        self.store.change(mid, {'action': 'delete'})
+        self.assertEqual(self.subjects('trash', query='переезд'), ['Работа с договорами'])
+        self.store.maintain(now=datetime.now(UTC).timestamp() + (self.settings.trash_days + 1) * 86400)
+        with self.store.transaction() as db:
+            self.assertIsNone(db.execute('SELECT rowid FROM mail_index_ru WHERE rowid=?', (mid,)).fetchone())
 
     def test_original_headers_keep_order_repeats_and_folding(self):
         raw = (b'Received: first\r\nReceived: second\r\n\tcontinuation\r\n'

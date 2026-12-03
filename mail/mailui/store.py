@@ -7,11 +7,14 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .message import fingerprint, parse
+from .morphology import russian_index_text
 from .search import search_filter
 
 
 RETENTION_LOG = logging.getLogger('mailui.retention')
 INDEX_FIELDS = ('subject', 'sender', 'recipients', 'body', 'pdf_text')
+INDEX_COLUMNS = ', '.join(INDEX_FIELDS)
+INSERT_RUSSIAN = f'INSERT INTO mail_index_ru(rowid, {INDEX_COLUMNS}) VALUES (?,?,?,?,?,?)'
 
 
 class Store:
@@ -23,7 +26,7 @@ class Store:
         os.close(fd)
         with closing(self._connect()) as db:
             db.execute('PRAGMA journal_mode=WAL')
-            db.execute(f'CREATE VIRTUAL TABLE IF NOT EXISTS mail_index USING fts5({", ".join(INDEX_FIELDS)})')
+            db.execute(f'CREATE VIRTUAL TABLE IF NOT EXISTS mail_index USING fts5({INDEX_COLUMNS})')
             db.executescript('''
               CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, digest TEXT NOT NULL UNIQUE, raw BLOB NOT NULL,
@@ -55,6 +58,21 @@ class Store:
             if not any(row['name'] == 'size_bytes' for row in db.execute('PRAGMA table_info(attachments)')):
                 db.execute('ALTER TABLE attachments ADD COLUMN size_bytes INTEGER')
                 db.commit()
+            self._backfill_russian_index(db)
+
+    @staticmethod
+    def _backfill_russian_index(db):
+        exists = "SELECT 1 FROM sqlite_master WHERE name='mail_index_ru'"
+        if db.execute(exists).fetchone():
+            return
+        # Create and populate atomically. An interrupted upgrade leaves the original
+        # index intact and retries the backfill the next time Mailbox opens.
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute(exists).fetchone():
+                db.execute(f'CREATE VIRTUAL TABLE mail_index_ru USING fts5({INDEX_COLUMNS}, detail=column)')
+                rows = db.execute(f'SELECT rowid, {INDEX_COLUMNS} FROM mail_index')
+                db.executemany(INSERT_RUSSIAN, ((mid, *map(russian_index_text, values)) for mid, *values in rows))
 
     def _connect(self):
         db = sqlite3.connect(self.path)
@@ -82,8 +100,9 @@ class Store:
             (digest, raw, subject, sender, recipients, body, html) VALUES (?,?,?,?,?,?,?)''',
             (digest, raw, *(fields[f] for f in ('subject', 'sender', 'recipients', 'body', 'html'))))
         mid = inserted.lastrowid
-        db.execute('INSERT INTO mail_index(rowid,subject,sender,recipients,body,pdf_text) VALUES (?,?,?,?,?,?)',
-                   (mid, *(fields[f] for f in INDEX_FIELDS[:-1]), ''))
+        values = (*(fields[f] for f in INDEX_FIELDS[:-1]), '')
+        db.execute(f'INSERT INTO mail_index(rowid, {INDEX_COLUMNS}) VALUES (?,?,?,?,?,?)', (mid, *values))
+        db.execute(INSERT_RUSSIAN, (mid, *map(russian_index_text, values)))
         db.executemany('INSERT INTO attachments(message_id,ordinal,name,mime,ocr_state,size_bytes) VALUES (?,?,?,?,?,?)',
                        ((mid, i, a.name, a.mime, 'pending' if a.pdf else 'none', len(a.data))
                         for i, a in enumerate(attachments)))
@@ -138,6 +157,7 @@ class Store:
 
     def _remove(self, db, mid):
         db.execute('DELETE FROM mail_index WHERE rowid=?', (mid,))
+        db.execute('DELETE FROM mail_index_ru WHERE rowid=?', (mid,))
         db.execute('DELETE FROM messages WHERE id=?', (mid,))
 
     def _trim(self, db):
@@ -355,5 +375,7 @@ class Store:
             if not db.execute('UPDATE attachments SET ocr_state=?, pdf_text=? WHERE message_id=? AND ordinal=?',
                               ('failed' if error else 'done', text, mid, ordinal)).rowcount:
                 return
-            db.execute('''UPDATE mail_index SET pdf_text=COALESCE((SELECT group_concat(pdf_text, char(10))
-                FROM attachments WHERE message_id=?), '') WHERE rowid=?''', (mid, mid))
+            pdf_text, = db.execute('''SELECT COALESCE(group_concat(pdf_text, char(10)), '')
+                                      FROM attachments WHERE message_id=?''', (mid,)).fetchone()
+            db.execute('UPDATE mail_index SET pdf_text=? WHERE rowid=?', (pdf_text, mid))
+            db.execute('UPDATE mail_index_ru SET pdf_text=? WHERE rowid=?', (russian_index_text(pdf_text), mid))
