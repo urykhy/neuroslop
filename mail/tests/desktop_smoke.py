@@ -43,7 +43,9 @@ def main():
                             '<tr><td>ANOTHERTRACKINGREFERENCE123456789</td><td>Delivered</td></tr></tbody></table>',
                             subtype='html')
         message.add_attachment(b'Attachment bytes', maintype='application', subtype='octet-stream', filename='report.bin')
-        message.add_attachment('<script>not active</script>', subtype='html', filename='source.html')
+        message.add_attachment(b'<p><strong>Formatted preview</strong><img src="https://example.org/a.png">'
+                               b'<script>not active</script></p>', maintype='application', subtype='x-download', filename='source.html')
+        message.add_attachment('<script>plain text</script> — Отчёт', subtype='plain', charset='windows-1251', filename='notes.txt')
         pdf = Path(tmp) / 'preview.pdf'
         with Image.new('RGB', (40, 30), 'blue') as first, Image.new('RGB', (40, 30), 'green') as second:
             first.save(pdf, save_all=True, append_images=[second])
@@ -258,13 +260,16 @@ def main():
                 wait_for('getComputedStyle(document.querySelector(".email-html td")).overflowWrap', 'normal')
                 wait_for('document.querySelector(".email-html td").clientWidth > 150 ? "wide" : "squeezed"', 'wide')
                 wait_for('document.querySelector(".email-html").scrollWidth > document.querySelector(".email-html").clientWidth ? "scroll" : "no scroll"', 'scroll')
-                wait_for('document.querySelector(".attachment-count")?.textContent', '3')
-                wait_for('document.querySelectorAll(".attachment-card .attachment-info strong").length.toString()', '3')
+                wait_for('document.querySelector(".attachment-count")?.textContent', '4')
+                wait_for('document.querySelectorAll(".attachment-card .attachment-info strong").length.toString()', '4')
                 window.run_js('document.querySelectorAll(".attachment button[aria-expanded]")[0].click(); "preview"')
                 wait_for('document.querySelector(".attachment-card.expanded .attachment-preview") ? "inside card" : ""', 'inside card')
-                wait_for('document.querySelector(".attachment-preview pre")?.textContent.trim() ?? ""', '<script>not active</script>')
+                wait_for('document.querySelector(".attachment-preview strong")?.textContent ?? ""', 'Formatted preview')
+                wait_for('document.querySelector(".attachment-preview :is(script,img)") ? "active" : "none"', 'none')
                 wait_for('document.querySelector(".attachment-preview button") ? "extra button" : "none"', 'none')
                 window.run_js('document.querySelectorAll(".attachment button[aria-expanded]")[1].click(); "preview"')
+                wait_for('document.querySelector(".attachment-preview pre")?.textContent.trim() ?? ""', '<script>plain text</script> — Отчёт')
+                window.run_js('document.querySelectorAll(".attachment button[aria-expanded]")[2].click(); "preview"')
                 wait_for('document.querySelector(".attachment-preview img")?.naturalWidth > 0 ? "loaded" : ""', 'loaded')
                 window.run_js('document.querySelector(".preview-pages button:last-child").click(); "next"')
                 wait_for('document.querySelector(".attachment-preview img")?.alt ?? ""', 'preview.pdf, page 2')

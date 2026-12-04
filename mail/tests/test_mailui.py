@@ -30,7 +30,7 @@ from mailui.authentication import summarize_authentication
 from mailui.config import Settings
 from mailui.gmail import GmailTokenError, MAIL_SCOPE, TOKEN_URL, USERINFO_URL
 from mailui.message import Attachment, header_text, parse
-from mailui.previews import PreviewError, render_preview
+from mailui.previews import MAX_TEXT, PreviewError, render_preview
 from mailui.server import Root, start_server
 from mailui.services import Workers, compose_defaults, extract_pdf, smtp_send
 from mailui.store import Store
@@ -406,24 +406,54 @@ class StorageTests(Fixture):
         self.assertEqual(Settings(self.config).searches(), {'Russian PDFs': 'отп from:ali'})
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
 
-    def test_existing_fts_index_is_reused_on_open(self):
-        self.ingest('Archive', 1, 'Vacation plan', 10, pdf=True)
+    def test_existing_fts_index_is_upgraded_using_local_mail_and_saved_ocr(self):
+        message = EmailMessage()
+        message['Subject'] = 'Vacation plan'
+        message.set_content('Test body')
+        message.add_attachment(b'%PDF-1.6', maintype='application', subtype='pdf', filename='scan.pdf')
+        message.add_attachment('<p>Backfill attachment</p>', subtype='html', filename='report.html')
+        self.store.ingest('Archive', 1, [(1, message.as_bytes(), 10)])
         mid = self.id('Vacation plan')
-        # Use the exact FTS5 declaration from previous releases. Put a term only in
-        # the index so rebuilding it from message/attachment rows would lose it.
+        # Use the previous FTS5 schema and put a term only in the index to verify
+        # that migration copies existing PDF text instead of extracting it again.
         with closing(sqlite3.connect(self.settings.database)) as db, db:
             db.execute('DROP TABLE mail_index_ru')
             db.execute('DROP TABLE mail_index')
             db.execute('CREATE VIRTUAL TABLE "mail_index" USING fts5(subject, sender, recipients, body, pdf_text)')
+            db.execute('CREATE VIRTUAL TABLE mail_index_ru USING fts5(subject, sender, recipients, body, pdf_text, detail=column)')
             db.execute('INSERT INTO mail_index(rowid, subject, sender, recipients, body, pdf_text) VALUES (?, ?, ?, ?, ?, ?)',
                        (mid, 'Vacation plan', 'Alice', 'Bob', 'Test body', 'письмами'))
 
         self.store = Store(Settings(self.config))
         self.assertEqual(self.subjects(query='from:ali subject:"vacation plan" письм'), ['Vacation plan'])
         self.assertEqual(self.subjects(query='письмо'), ['Vacation plan'])
+        self.assertEqual(self.subjects(query='"backfill attachment"'), ['Vacation plan'])
         self.store.finish_ocr(mid, 0, 'replacement text')
         self.assertEqual(self.subjects(query='письмо'), [])
         self.assertEqual(self.subjects(query='replacement'), ['Vacation plan'])
+        self.store = Store(Settings(self.config))
+        self.assertEqual(self.subjects(query='backfill replacement'), ['Vacation plan'])
+
+    def test_text_and_html_attachment_contents_are_searchable(self):
+        message = EmailMessage()
+        message['Subject'] = 'Project files'
+        message.set_content('Checklist')
+        message.add_attachment('Письмами & plain report', charset='windows-1251', filename='notes.txt')
+        message.add_attachment('<head><title>unsearchabletitle</title></head><h2>Formatted &amp; visible notes</h2>'
+                               '<strong id="unsearchableattribute">status</strong>'
+                               '<script>unsearchablescript</script><style>unsearchablestyle</style>',
+                               subtype='html', filename='report.html')
+        message.add_attachment(b'oversizedsecret ' + b'x' * MAX_TEXT,
+                               maintype='application', subtype='octet-stream', filename='big.txt')
+        message.add_attachment(b'binarysecret', maintype='application', subtype='octet-stream', filename='other.bin')
+        message.add_attachment(b'octetnote', maintype='application', subtype='octet-stream', filename='octet.txt')
+        self.store.ingest('Archive', 1, [(1, message.as_bytes(), 10)])
+
+        for query in ('subject:project checklist "visible notes" "plain report"', 'письмо visible', 'octetnote'):
+            self.assertEqual(self.subjects(query=query), ['Project files'], query)
+        for query in ('"письмо"', 'subject:formatted', 'unsearchabletitle OR unsearchableattribute OR unsearchablescript OR unsearchablestyle',
+                      'oversizedsecret OR binarysecret'):
+            self.assertEqual(self.subjects(query=query), [], query)
 
     def test_russian_inflections_respect_fields_quotes_and_boolean_search(self):
         self.ingest('Archive', 1, 'Работа с договорами', 10, body='Письмами с отчётом.', pdf=True)
@@ -495,8 +525,24 @@ class AttachmentTests(Fixture):
             Settings(self.config)
 
     def test_safe_filename_strips_path_and_control_chars(self):
-        self.assertEqual(safe_filename('..\\\\mail/notes\n.txt'), 'notes_.txt')
+        self.assertEqual(safe_filename('..\\mail/notes\n.txt'), 'notes_.txt')
         self.assertEqual(safe_filename('../..'), 'attachment')
+
+    def test_attachment_previews_render_only_allowlisted_html(self):
+        markup = ('<head><meta http-equiv="refresh" content="0;url=https://example.com/"></head>'
+                  '<h2 style="color:red" onclick="alert(1)">Отчёт</h2><p><strong>Notes</strong> &lt;ok&gt;'
+                  '<a href="javascript:alert(1)">link</a><img src="https://example.com/a.png">'
+                  '<iframe src="https://example.com/"></iframe><script>alert(1)</script></p>')
+        raw = markup.encode('cp1251')
+        expected = '<h2>Отчёт</h2><p><strong>Notes</strong> &lt;ok&gt;link</p>'.encode()
+        for name, mime in (('report.dat', 'text/html'), ('report.dat', 'application/xhtml+xml'),
+                           ('statement.html', 'application/x-download'), ('report.HTML', 'text/plain'),
+                           ('report.htm', 'application/octet-stream'), ('report.xhtml', 'application/xml')):
+            with self.subTest(name=name, mime=mime):
+                self.assertEqual(render_preview(Attachment(name, mime, raw, 'windows-1251'), self.settings, 1),
+                                 (expected, 'text/plain; charset=utf-8', None))
+        self.assertEqual(render_preview(Attachment('report.txt', 'application/octet-stream', raw, 'windows-1251'),
+                                        self.settings, 1), (markup.encode(), 'text/plain; charset=utf-8', None))
 
     @patch.dict('sys.modules', {'webview': Mock(FileDialog=Mock(SAVE=30))})
     @patch('mailui.attachments.download_directory')
@@ -948,7 +994,8 @@ class HTTPTests(Fixture):
         earlier['X-Private'] = 'Private-HDR-123'
         earlier['Authentication-Results'] = 'from-sender.example.org; dmarc=pass'
         earlier.set_content('Body')
-        earlier.add_attachment('<script>not active</script>', subtype='html', filename='source.html')
+        earlier.add_attachment(b'<p><b>Attachment</b></p><script>not active</script>',
+                               maintype='application', subtype='x-download', filename='statement.html')
         self.store.ingest('INBOX', 1, [(2, earlier.as_bytes(), 1)])
         mid = self.id('Holiday')
         earlier_id = self.id('Earlier')
@@ -986,6 +1033,7 @@ class HTTPTests(Fixture):
         self.assertTrue(api('data')['sync_busy'])
         self.assertEqual(api('data?offset=100')['total_messages'], 2)
         self.assertEqual(api(f'data?id={mid}')['attachments'][0]['preview'], 'pdf')
+        self.assertEqual(api(f'data?id={earlier_id}')['attachments'][0]['preview'], 'html')
         url_preview = url + f'api/preview?id={earlier_id}&ordinal=0'
         with self.assertRaises(HTTPError) as denied:
             open_local(url_preview, timeout=5)
@@ -994,7 +1042,7 @@ class HTTPTests(Fixture):
         headers = {'X-Mail-Token': root.token}
         with open_local(Request(url_preview, headers=headers), timeout=5) as response:
             self.assertEqual(response.headers.get_content_type(), 'text/plain')
-            self.assertIn(b'<script>not active</script>', response.read())
+            self.assertEqual(response.read(), b'<p><b>Attachment</b></p>')
         with self.assertRaises(HTTPError) as bad_page:
             open_local(Request(url_preview + '&page=2', headers=headers), timeout=5)
         with bad_page.exception as response:

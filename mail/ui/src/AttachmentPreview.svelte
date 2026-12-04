@@ -28,7 +28,7 @@
     page = number;
     try {
       const response = await request(`preview?${params}`, undefined, active.signal);
-      if (attachment.preview === 'text') {
+      if (attachment.preview === 'text' || attachment.preview === 'html') {
         const content = await response.text();
         if (!active.signal.aborted) text = content;
       } else {
@@ -65,6 +65,9 @@
     <p role="alert">{error}</p>
   {:else if url}
     <img src={url} alt={attachment.preview === 'pdf' ? `${attachment.name}, page ${page}` : attachment.name} />
+  {:else if attachment.preview === 'html' && text}
+    <!-- The preview endpoint returns only the same allowlisted markup as email bodies. -->
+    <div class="email-html html-preview">{@html text}</div>
   {:else}
     <pre>{text || '(Empty file)'}</pre>
   {/if}
@@ -75,5 +78,6 @@
   .preview-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--mist); }
   p, pre { margin: 0; padding: 12px; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; }
+  .html-preview { padding: 0 12px; margin: 0; max-height: 55vh; overflow: auto; }
   img { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto; }
 </style>

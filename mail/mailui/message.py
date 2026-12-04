@@ -52,6 +52,7 @@ class Attachment:
     name: str
     mime: str
     data: bytes
+    charset: str | None = None
 
     @property
     def pdf(self):
@@ -87,15 +88,18 @@ def parse(raw):
         html = MailHTML()
     attachments = []
     for part in mail.walk():
+        mime = part.get_content_type()
         if part.is_multipart():
-            if part.get_content_type() != 'message/rfc822' or part.get_content_disposition() != 'attachment':
+            if mime != 'message/rfc822' or part.get_content_disposition() != 'attachment':
                 continue
             payload = part.get_payload()[0].as_bytes(policy=policy.SMTP)
         else:
-            if part.get_content_disposition() != 'attachment' and not part.get_filename() and part.get_content_type() != 'application/pdf':
+            if part.get_content_disposition() != 'attachment' and not part.get_filename() and mime != 'application/pdf':
                 continue
             payload = part.get_payload(decode=True) or b''
-        attachments.append(Attachment(str(part.get_filename() or ('document.pdf' if part.get_content_type() == 'application/pdf' else 'attachment.eml' if part.get_content_type() == 'message/rfc822' else 'attachment')), part.get_content_type(), payload))
+        default_name = {'application/pdf': 'document.pdf', 'message/rfc822': 'attachment.eml'}.get(mime, 'attachment')
+        name = str(part.get_filename() or default_name)
+        attachments.append(Attachment(name, mime, payload, part.get_content_charset()))
     return {
         'subject': str(mail.get('Subject', '')),
         'sender': str(mail.get('From', '')),
