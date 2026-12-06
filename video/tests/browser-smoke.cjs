@@ -1,4 +1,4 @@
-// Optional browser gate. Set PLAYWRIGHT_MODULE if Playwright is installed outside this project.
+// Optional browser gate. Install Playwright and browsers in tests/ (see README).
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, copyFileSync } = require('node:fs');
@@ -6,6 +6,7 @@ const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
+process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(__dirname, '.browser-cache');
 const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = resolve(__dirname, '..');
 const host = process.env.BROWSER_HOST || '127.0.0.1';
@@ -57,7 +58,9 @@ async function smoke(name) {
     for (let i = 0; i < 100 && !log.includes('Bus STARTED'); i++) await sleep(50);
     assert.match(log, /Bus STARTED/);
 
-    browser = await playwright[name].launch({ executablePath: process.env.BROWSER_EXECUTABLE || undefined });
+    const executablePath = process.env.BROWSER_EXECUTABLE;
+    browser = await playwright[name].launch(executablePath ? { executablePath }
+      : name === 'chromium' ? { channel: 'chromium' } : {});
     const page = await browser.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -275,9 +278,13 @@ async function smoke(name) {
     // Exercise the standalone catalog with a simulated WebView message bridge.
     const native = await browser.newPage({ viewport: { width: 320, height: 800 } });
     await native.addInitScript(() => {
-      window.LocalVideoLibrary = { postMessage(id) { window.requestedVideo = id; } };
+      window.LocalVideoLibrary = { postMessage(message) {
+        if (message === 'catalog-ready') window.catalogReady = true;
+        else window.requestedVideo = message;
+      } };
     });
     await native.goto(base);
+    await native.waitForFunction(() => window.catalogReady === true);
     await native.getByRole('columnheader', { name: 'Quality' }).waitFor();
     assert.deepEqual(await native.getByRole('columnheader').allTextContents(), ['Star', 'Title', 'Series name', 'Quality']);
     await native.getByRole('searchbox').fill('Sample Show S01E04');
@@ -291,7 +298,19 @@ async function smoke(name) {
     assert.match((await detail.json()).filename, /S01E04/);
     const savedProgress = await native.request.post(`${base}/api/progress/${requested}`, { data: { position: 2, finished: false } });
     assert.ok(savedProgress.ok());
-    await native.evaluate(() => window.dispatchEvent(new Event('videolib:refresh')));
+    const showNativeDetails = id => native.evaluate(id => {
+      window.dispatchEvent(new CustomEvent('videolib:open', { detail: id }));
+    }, id);
+    await showNativeDetails(requested);
+    await native.getByRole('button', { name: 'Resume video', exact: true }).waitFor();
+    const otherEpisode = episodes.find(episode => episode.episode === 2);
+    await showNativeDetails(otherEpisode.id);
+    await native.getByRole('heading', { name: /S01E02/ }).waitFor();
+    assert.equal(await native.getByRole('searchbox').inputValue(), 'Sample Show S01E04');
+    assert.equal(await native.locator('video').count(), 0);
+    assert.equal(await native.evaluate(() => window.requestedVideo), requested);
+    await showNativeDetails(requested);
+    await native.getByRole('heading', { name: /S01E04/ }).waitFor();
     await native.getByRole('button', { name: 'Resume video', exact: true }).waitFor();
     assert.equal(await native.evaluate(() => window.dispatchEvent(new Event('videolib:back', { cancelable: true }))), false);
     const resumeList = native.waitForResponse(response => new URL(response.url()).searchParams.get('view') === 'resume');

@@ -166,10 +166,17 @@
     const nativeBack = event => {
       if (selected || opening) { back(); event.preventDefault(); }
     };
+    const nativeOpen = ({ detail: id }) => {
+      if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) return;
+      if (selected?.id === id && !opening) syncNative();
+      else { sync(); open(id); }
+    };
     window.addEventListener('focus', sync);
     if (nativePlayer) {
       window.addEventListener('videolib:refresh', syncNative);
       window.addEventListener('videolib:back', nativeBack);
+      window.addEventListener('videolib:open', nativeOpen);
+      window.LocalVideoLibrary.postMessage('catalog-ready');
     }
     return () => {
       clearInterval(poll);
@@ -177,6 +184,7 @@
       window.removeEventListener('focus', sync);
       window.removeEventListener('videolib:refresh', syncNative);
       window.removeEventListener('videolib:back', nativeBack);
+      window.removeEventListener('videolib:open', nativeOpen);
     };
   });
 
@@ -224,7 +232,7 @@
   }
 
   async function open(id, play = false) {
-    if (id === selected?.id) return;
+    if (id === selected?.id && !opening) return;
     const token = ++detailToken;
     opening = true;
     error = '';

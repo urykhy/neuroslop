@@ -1,6 +1,7 @@
 package org.localvideolib.companion;
 
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -23,6 +24,8 @@ import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -32,6 +35,8 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 public final class LibraryActivity extends ComponentActivity {
+    static final String EXTRA_VIDEO_ID = "org.localvideolib.companion.VIDEO_ID";
+    static final String EXTRA_ORIGIN = "org.localvideolib.companion.ORIGIN";
     private String origin;
     private final Consumer<String> saves = server -> {
         if (server.equals(origin)) refreshCatalog();
@@ -41,6 +46,12 @@ public final class LibraryActivity extends ComponentActivity {
     private boolean resumed;
     private boolean editing;
     private boolean launching;
+    private boolean catalogReady;
+    private String pendingVideo;
+    private final ActivityResultLauncher<Intent> playVideo = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() == RESULT_OK) queueVideo(result.getData());
+            });
     private int pad;
 
     @Override protected void onCreate(Bundle state) {
@@ -69,8 +80,23 @@ public final class LibraryActivity extends ComponentActivity {
         setContentView(root);
         PlaybackUpdates.add(saves);
         origin = RecentServer.get(this);
+        if (state != null && Objects.equals(origin, state.getString(EXTRA_ORIGIN))) {
+            pendingVideo = state.getString(EXTRA_VIDEO_ID);
+        }
         if (origin == null) showSetup();
         else showLibrary();
+        queueVideo(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        queueVideo(intent);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString(EXTRA_ORIGIN, origin);
+        state.putString(EXTRA_VIDEO_ID, pendingVideo);
+        super.onSaveInstanceState(state);
     }
 
     @Override protected void onResume() {
@@ -79,11 +105,10 @@ public final class LibraryActivity extends ComponentActivity {
         launching = false;
         String latest = RecentServer.get(this);
         if (!Objects.equals(origin, latest)) {
-            origin = latest;
-            if (origin == null) showSetup();
-            else showLibrary();
+            useServer(latest);
         }
         if (web != null) web.onResume();
+        restoreVideo();
         refreshCatalog();
     }
 
@@ -118,9 +143,35 @@ public final class LibraryActivity extends ComponentActivity {
         }
     }
 
+    private void useServer(String server) {
+        pendingVideo = null;
+        origin = server;
+        if (origin == null) showSetup();
+        else showLibrary();
+    }
+
+    private void queueVideo(Intent intent) {
+        if (intent == null) return;
+        String server = intent.getStringExtra(EXTRA_ORIGIN);
+        String id = intent.getStringExtra(EXTRA_VIDEO_ID);
+        if (server == null || !server.equals(RecentServer.get(this)) || !PlaybackLink.validId(id)) return;
+        if (!server.equals(origin)) useServer(server);
+        if (editing) showLibrary();
+        pendingVideo = id;
+        restoreVideo();
+    }
+
+    private void restoreVideo() {
+        if (!resumed || !catalogReady || web == null || web.getVisibility() != View.VISIBLE || pendingVideo == null) return;
+        String id = pendingVideo; // The ID has already been validated as lowercase hex.
+        pendingVideo = null;
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('videolib:open', { detail: '" + id + "' }))", null);
+    }
+
     private void clearPage() {
         WebView previous = web;
         web = null;
+        catalogReady = false;
         root.removeAllViews();
         if (previous != null) {
             previous.stopLoading();
@@ -225,6 +276,10 @@ public final class LibraryActivity extends ComponentActivity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         page.setWebViewClient(new WebViewClient() {
+            @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (view == web) catalogReady = false;
+            }
+
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return request.isForMainFrame() && !PlaybackLink.allowsNavigation(server, request.getUrl().toString());
             }
@@ -249,12 +304,17 @@ public final class LibraryActivity extends ComponentActivity {
     }
 
     private void openVideo(WebView view, WebMessageCompat request, String server) {
-        if (view != web || !resumed || launching || request.getType() != WebMessageCompat.TYPE_STRING) return;
+        if (view != web || request.getType() != WebMessageCompat.TYPE_STRING) return;
         String id = request.getData();
-        if (!PlaybackLink.validId(id)) return;
+        if ("catalog-ready".equals(id)) {
+            catalogReady = true;
+            restoreVideo();
+            return;
+        }
+        if (!resumed || launching || !PlaybackLink.validId(id)) return;
         Uri link = new Uri.Builder().scheme("videolib").authority("play")
                 .appendQueryParameter("server", server).appendQueryParameter("id", id).build();
         launching = true;
-        startActivity(new Intent(Intent.ACTION_VIEW, link, this, LibraryPlayerActivity.class));
+        playVideo.launch(new Intent(Intent.ACTION_VIEW, link, this, LibraryPlayerActivity.class));
     }
 }

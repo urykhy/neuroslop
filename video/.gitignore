@@ -9,6 +9,7 @@ wheels/
 # Virtual environments and local application files
 .venv
 node_modules/
+/tests/.browser-cache/
 /config.yaml
 /app-data/
 /docker-config/

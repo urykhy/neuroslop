@@ -88,6 +88,7 @@ public class PlayerActivity extends ComponentActivity {
     private LinearLayout playerActions;
     private TextView pipNotice;
     private Session session;
+    private PlaybackLink returnVideo;
     private int loadVersion;
     private boolean foreground;
     private boolean destroyed;
@@ -114,10 +115,6 @@ public class PlayerActivity extends ComponentActivity {
             }
         }
     };
-    private final OnBackPressedCallback exitFullscreen = new OnBackPressedCallback(false) {
-        @Override public void handleOnBackPressed() { setFullscreen(false); }
-    };
-
     private record Session(PlaybackLink link, LibraryApi api, LibraryApi.Episode episode, PlaybackProgress progress) {}
 
     protected boolean openedByLibrary() { return false; }
@@ -131,7 +128,9 @@ public class PlayerActivity extends ComponentActivity {
             ContextCompat.registerReceiver(this, pipControls, new IntentFilter(pipAction), ContextCompat.RECEIVER_NOT_EXPORTED);
         }
         buildView();
-        getOnBackPressedDispatcher().addCallback(this, exitFullscreen);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() { returnToCatalog(false); }
+        });
         player = new ExoPlayer.Builder(this).build();
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setHandleAudioBecomingNoisy(true);
@@ -231,6 +230,8 @@ public class PlayerActivity extends ComponentActivity {
 
     private void openIntent(Intent intent) {
         loadVersion++;
+        returnVideo = null;
+        setResult(RESULT_CANCELED);
         setFullscreen(false);
         clearPlayer();
         title.setText(R.string.app_name);
@@ -274,6 +275,8 @@ public class PlayerActivity extends ComponentActivity {
                 main.post(() -> {
                     if (destroyed || version != loadVersion) return;
                     session = new Session(link, api, episode, new PlaybackProgress());
+                    returnVideo = link;
+                    if (openedByLibrary()) setResult(RESULT_OK, withVideo(new Intent()));
                     title.setText(episode.title());
                     status.setText("");
                     playerView.setVisibility(View.VISIBLE);
@@ -371,7 +374,7 @@ public class PlayerActivity extends ComponentActivity {
                     PlaybackUpdates.notifySaved(active.link().origin());
                     if (destroyed || session != active || !active.progress().isLatest(checkpoint)) return;
                     saveStatus.setText("");
-                    if (checkpoint.finished() && active.episode().autoNext()) openNext();
+                    if (checkpoint.finished() && active.episode().autoNext() && !isFinishing()) openNext();
                 });
             } catch (IOException | JSONException ex) {
                 main.post(() -> {
@@ -493,12 +496,7 @@ public class PlayerActivity extends ComponentActivity {
         if (!openedByLibrary()) {
             Button library = new Button(this);
             library.setText(R.string.open_library);
-            library.setOnClickListener(view -> {
-                // Open the app's catalog task, not a new catalog on the browser's back stack.
-                startActivity(new Intent(this, LibraryActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-                finish();
-            });
+            library.setOnClickListener(view -> returnToCatalog(true));
             header.addView(library);
         }
         playerView = new PlayerView(this);
@@ -552,7 +550,6 @@ public class PlayerActivity extends ComponentActivity {
     }
 
     private void updateChrome() {
-        exitFullscreen.setEnabled(fullscreen && !inPip);
         header.setVisibility(fullscreen || inPip ? View.GONE : View.VISIBLE);
         layout.setBackgroundColor(fullscreen || inPip ? Color.BLACK : Color.TRANSPARENT);
         var bars = WindowCompat.getInsetsController(getWindow(), layout);
@@ -564,6 +561,24 @@ public class PlayerActivity extends ComponentActivity {
             bars.show(WindowInsetsCompat.Type.systemBars());
         }
         ViewCompat.requestApplyInsets(layout);
+    }
+
+    private Intent withVideo(Intent intent) {
+        if (returnVideo != null) {
+            intent.putExtra(LibraryActivity.EXTRA_ORIGIN, returnVideo.origin());
+            intent.putExtra(LibraryActivity.EXTRA_VIDEO_ID, returnVideo.id());
+        }
+        return intent;
+    }
+
+    private void returnToCatalog(boolean openLibrary) {
+        checkpoint(player.getPlaybackState() == Player.STATE_ENDED);
+        if (!openedByLibrary() && (openLibrary || returnVideo != null)) {
+            // Return to the app's catalog task, not a new catalog on the browser's back stack.
+            startActivity(withVideo(new Intent(this, LibraryActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+        }
+        finish();
     }
 
     private void showAction(int label, Runnable task) {

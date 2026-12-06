@@ -1,0 +1,11 @@
+{
+  "name": "videolib-browser-tests",
+  "private": true,
+  "scripts": {
+    "browsers:install": "PLAYWRIGHT_BROWSERS_PATH=\"$PWD/.browser-cache\" playwright install --no-shell chromium firefox",
+    "test": "node browser-smoke.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

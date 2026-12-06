@@ -70,7 +70,7 @@ Run the setup as a non-root user with read access to the media; replace `/srv/me
 
 **Local Video Library** opens directly from the Android launcher. On first launch, enter the server’s LAN address (for example `http://192.168.1.50:8080`). The app remembers it; tap **Server** to change it. The catalog runs the same frontend as the website in the app’s built-in Android System WebView, so search, saved searches, Starred, and Resume look and work the same without opening Firefox or Chrome. The Debian server must serve the current frontend build, and the phone must be able to reach it over the trusted LAN.
 
-Select a video and tap **Play video** or **Resume video**. Playback uses Android Media3 on Android 8.0 (API 26) and newer, not the WebView video player. Tap the video to show the controls. Tap **Fullscreen** to enlarge the player; tap the icon again or press Android **Back** to exit fullscreen. Tap **Floating window** to keep playing in Android picture-in-picture while using other apps, on devices that support it. Tap the floating window to show play/pause and **Next episode**; closing the window stops playback and saves progress.
+Select a video and tap **Play video** or **Resume video**. Playback uses Android Media3 on Android 8.0 (API 26) and newer, not the WebView video player. Tap the video to show the controls. Tap **Fullscreen** to enlarge the player or tap the icon again to exit fullscreen. Android **Back** returns to the library with the last played video's details open, even after moving to another episode. Tap **Floating window** to keep playing in Android picture-in-picture while using other apps, on devices that support it. Tap the floating window to show play/pause and **Next episode**; closing the window stops playback and saves progress.
 
 **Next episode** follows the server’s episode order and version preference even if `auto_next` is disabled. A manual skip saves your current position without marking the video finished. The app also reports progress every ten seconds and on pause or exit. It plays original files, does not use browser conversion, and does not keep playing when the player is no longer visible. Codec support depends on the phone.
 
@@ -104,4 +104,15 @@ After building the frontend, run:
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-The HTTP tests generate a temporary media file with `ffmpeg`. The optional `tests/browser-smoke.cjs` test uses Playwright (not a production dependency). Install Playwright in a separate test directory, install its Chromium and Firefox browsers, then set `PLAYWRIGHT_MODULE` to the absolute path to its `node_modules/playwright` directory and run `node tests/browser-smoke.cjs`. To check an installed Opera executable, run `BROWSER_MEDIA=webm BROWSER_EXECUTABLE=/path/to/opera node tests/browser-smoke.cjs chromium`. To check binding to an alternate local interface, set `BROWSER_HOST` to its IPv4 address. Set `BROWSER_CONVERSION=1` to also test playback during conversion, audio selection, timestamp jumps, and stopping. For deployment verification, open the configured LAN URL on a second device and play a representative file.
+The HTTP tests generate a temporary media file with `ffmpeg`. The optional browser smoke tests use a pinned, test-only Playwright dependency. Build the frontend before testing, then run:
+
+```bash
+npm --prefix tests ci
+npm --prefix tests run browsers:install
+npm --prefix tests test                  # Chromium and Firefox
+npm --prefix tests test -- chromium      # Chromium only
+```
+
+Downloaded browsers live in `tests/.browser-cache/`, not in the container's home directory or in Git. Keep the checkout on a bind mount or persistent workspace volume to reuse the browsers after a container rebuild. The install step skips cached browsers; rerun it after upgrading Playwright. A fresh checkout without that cache needs a download, and the container still needs the browsers' system libraries.
+
+To check an installed Opera executable, run `BROWSER_MEDIA=webm BROWSER_EXECUTABLE=/path/to/opera npm --prefix tests test -- chromium`. To check binding to an alternate local interface, set `BROWSER_HOST` to its IPv4 address. Set `BROWSER_CONVERSION=1` to also test playback during conversion, audio selection, timestamp jumps, and stopping. For deployment verification, open the configured LAN URL on a second device and play a representative file.
