@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 from .authentication import AUTH_SERVICE_ID
-from .gmail import valid_token
+from .gmail import valid_proxy_url, valid_token
 
 
 SORT_DEFAULTS = {'date': 'desc', 'star': 'desc', 'subject': 'asc', 'from': 'asc'}
@@ -149,6 +149,8 @@ class Settings:
                         raise ValueError(f'imap.oauth.{field} is required and must not contain whitespace')
                 if oauth.get('refresh_token') not in (None, '') and not valid_token(oauth['refresh_token']):
                     raise ValueError('imap.oauth.refresh_token must be a token without whitespace')
+                if oauth.get('proxy') is not None and not valid_proxy_url(oauth['proxy']):
+                    raise ValueError('imap.oauth.proxy must be an HTTP proxy URL such as http://127.0.0.1:8080')
         if key == 'smtp':
             if auth == 'gmail_oauth2':
                 if account['host'].lower() != 'smtp.gmail.com' or account['port'] != port or account['ignore_ssl_errors']:

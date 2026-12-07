@@ -13,6 +13,7 @@ import unittest
 from contextlib import closing
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -28,7 +29,7 @@ from PIL import Image
 from mailui.attachments import safe_filename, save_attachment
 from mailui.authentication import summarize_authentication
 from mailui.config import Settings
-from mailui.gmail import GmailTokenError, MAIL_SCOPE, TOKEN_URL, USERINFO_URL
+from mailui.gmail import GmailTokenError, MAIL_SCOPE, TOKEN_URL, USERINFO_URL, google_json
 from mailui.message import Attachment, header_text, parse
 from mailui.previews import MAX_TEXT, PreviewError, render_preview
 from mailui.server import Root, start_server
@@ -114,6 +115,20 @@ for mode in ('--headless', '--serve', '--sync-once'):
 
 
 class ConfigTests(Fixture):
+    def test_google_proxy_url_validation(self):
+        config = yaml.safe_load(self.config.read_text())
+        oauth = {'client_id': 'id', 'client_secret': 'secret'}
+        config['imap'] = {'host': 'imap.gmail.com', 'username': 'me@gmail.com', 'auth': 'gmail_oauth2', 'oauth': oauth}
+        for value in ('socks5://host:1080', 'http://host:99999', 'http://user:private@host/path', True):
+            oauth['proxy'] = value
+            self.config.write_text(yaml.safe_dump(config))
+            with self.assertRaisesRegex(ValueError, 'imap.oauth.proxy must be an HTTP proxy URL') as exc:
+                Settings(self.config)
+            self.assertNotIn('private', str(exc.exception))
+        oauth['proxy'] = 'http://[::1]:8080'
+        self.config.write_text(yaml.safe_dump(config))
+        self.assertEqual(Settings(self.config).imap['oauth']['proxy'], oauth['proxy'])
+
     def test_headless_listener_settings_require_loopback_and_fixed_port(self):
         self.assertEqual((self.settings.server_host, self.settings.server_port), ('127.0.0.1', 8765))
         config = yaml.safe_load(self.config.read_text())
@@ -564,6 +579,29 @@ class AttachmentTests(Fixture):
 
 
 class ServicesTests(Fixture):
+    @patch.dict('os.environ', {'NO_PROXY': '', 'no_proxy': ''})
+    def test_google_account_verification_uses_connect_tunnel(self):
+        received = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_CONNECT(self):
+                received.append((self.path, self.headers.get('Authorization')))
+                self.send_error(502)
+
+            def log_message(self, *_):
+                pass
+
+        with HTTPServer(('127.0.0.1', 0), Proxy) as server:
+            server.timeout = 3
+            thread = threading.Thread(target=server.handle_request, daemon=True)
+            thread.start()
+            req = Request(USERINFO_URL, headers={'Authorization': 'Bearer private-test-token'})
+            with self.assertRaisesRegex(GmailTokenError, 'Could not read Google’s response for account verification') as exc:
+                google_json(req, 'account verification', proxy=f'http://127.0.0.1:{server.server_port}')
+            thread.join(4)
+        self.assertEqual(received, [('openidconnect.googleapis.com:443', None)])
+        self.assertNotIn('private-test-token', str(exc.exception))
+
     def test_manual_sync_wakes_worker_and_coalesces_requests(self):
         workers = Workers(self.settings, self.store)
         first, second, third = (threading.Event() for _ in range(3))
@@ -643,7 +681,7 @@ class ServicesTests(Fixture):
         config = yaml.safe_load(self.config.read_text())
         credentials = {'client_id': 'test-client', 'client_secret': 'test-secret', 'refresh_token': 'test-refresh'}
         config['imap'] = {'host': 'imap.gmail.com', 'username': 'me@gmail.com', 'auth': 'gmail_oauth2',
-                          'folders': [], 'oauth': credentials}
+                          'folders': [], 'oauth': {**credentials, 'proxy': 'http://proxy.example.org:8080'}}
         self.config.write_text(yaml.safe_dump(config))
         settings = Settings(self.config)
         workers = Workers(settings, self.store)
@@ -656,6 +694,7 @@ class ServicesTests(Fixture):
         self.assertEqual(http.open.call_count, 1)
         request = http.open.call_args.args[0]
         self.assertEqual(request.full_url, TOKEN_URL)
+        self.assertEqual(opener.call_args.args[1].proxies, {'https': 'http://proxy.example.org:8080'})
         self.assertEqual(parse_qs(request.data.decode()), {'grant_type': ['refresh_token'],
                          **{key: [value] for key, value in credentials.items()}})
         connection.oauth2_login.assert_called_with('me@gmail.com', 'test-access')
@@ -901,7 +940,8 @@ class HTTPTests(Fixture):
     def test_connect_gmail_with_loopback_callback(self, opener, browser):
         config = yaml.safe_load(self.config.read_text())
         config['imap'] = {'host': 'imap.gmail.com', 'username': 'me@gmail.com', 'auth': 'gmail_oauth2',
-                          'oauth': {'client_id': 'desktop-id', 'client_secret': 'desktop-secret'}}
+                          'oauth': {'client_id': 'desktop-id', 'client_secret': 'desktop-secret',
+                                    'proxy': 'http://proxy.example.org:8080'}}
         self.config.write_text(yaml.safe_dump(config))
         settings = Settings(self.config)
         workers = Workers(settings, self.store)
@@ -974,6 +1014,10 @@ class HTTPTests(Fixture):
         self.assertIn(b'Gmail connected.', result)
         self.assertNotIn('one-time-code', final_url)
         self.assertEqual(Settings(self.config).imap['oauth']['refresh_token'], 'saved-refresh')
+        self.assertEqual(Settings(self.config).imap['oauth']['proxy'], 'http://proxy.example.org:8080')
+        self.assertEqual(len(opener.call_args_list), 4)
+        for call in opener.call_args_list:
+            self.assertEqual(call.args[1].proxies, {'https': 'http://proxy.example.org:8080'})
         self.assertEqual(Settings(self.config).data['unknown_option'], 'preserved')
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         self.assertTrue(workers.poll_wake.is_set())

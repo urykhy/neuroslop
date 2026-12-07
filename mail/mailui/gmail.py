@@ -6,8 +6,8 @@ import time
 from base64 import urlsafe_b64encode
 from threading import Lock
 from urllib.error import HTTPError
-from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -25,9 +25,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def google_json(request, operation):
+def google_json(request, operation, *, proxy=None):
+    handlers = [NoRedirect()]
+    if proxy:
+        # Both endpoints use HTTPS through a CONNECT tunnel; normal TLS checks apply.
+        handlers.append(ProxyHandler({'https': proxy}))
     try:
-        with build_opener(NoRedirect()).open(request, timeout=20) as response:
+        with build_opener(*handlers).open(request, timeout=20) as response:
             payload = json.loads(response.read(65_537))
     except HTTPError as exc:
         exc.close()
@@ -39,14 +43,25 @@ def google_json(request, operation):
     return payload
 
 
-def token_request(form, operation):
+def token_request(form, operation, *, proxy=None):
     return google_json(Request(TOKEN_URL, data=urlencode(form).encode('ascii'),
                                headers={'Content-Type': 'application/x-www-form-urlencoded',
-                                        'Accept': 'application/json'}), operation)
+                                        'Accept': 'application/json'}), operation, proxy=proxy)
 
 
 def valid_token(token):
     return isinstance(token, str) and bool(token) and token.isascii() and token.isprintable() and not any(c.isspace() for c in token)
+
+
+def valid_proxy_url(url):
+    if not valid_token(url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return (url.startswith('http://') and bool(parsed.hostname) and parsed.port != 0
+                and parsed.path in ('', '/') and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
 
 
 class GmailAuthorization:
@@ -94,16 +109,17 @@ class GmailAuthorization:
                 raise GmailTokenError('Google sign-in was cancelled or denied. You can try again in Mailbox.')
             account = self.settings.imap
             oauth = account['oauth']
+            proxy = oauth.get('proxy')
             tokens = token_request({'grant_type': 'authorization_code', 'code': code, 'redirect_uri': redirect_uri,
                                     'code_verifier': verifier, 'client_id': oauth['client_id'],
-                                    'client_secret': oauth['client_secret']}, 'the authorization code exchange')
+                                    'client_secret': oauth['client_secret']}, 'the authorization code exchange', proxy=proxy)
             access, refresh, scope = (tokens.get(key) for key in ('access_token', 'refresh_token', 'scope'))
             if not valid_token(access) or str(tokens.get('token_type', '')).lower() != 'bearer' or not valid_token(refresh):
                 raise GmailTokenError('Google did not return usable credentials for offline access.')
             if not isinstance(scope, str) or MAIL_SCOPE not in scope.split():
                 raise GmailTokenError('Gmail access was not granted. Allow Gmail access when retrying.')
             profile = google_json(Request(USERINFO_URL, headers={'Authorization': f'Bearer {access}'}),
-                                  'account verification')
+                                  'account verification', proxy=proxy)
             email = profile.get('email')
             if profile.get('email_verified') is not True or not isinstance(email, str) or email.casefold() != account['username'].casefold():
                 raise GmailTokenError('Google authorized a different account. Select the account configured in Mailbox.')
@@ -146,7 +162,7 @@ class GmailAccessToken:
         form = {'grant_type': 'refresh_token', **{
             key: self.credentials[key] for key in ('client_id', 'client_secret', 'refresh_token')
         }}
-        payload = token_request(form, 'the token refresh')
+        payload = token_request(form, 'the token refresh', proxy=self.credentials.get('proxy'))
         token, seconds = payload.get('access_token'), payload.get('expires_in')
         if (not valid_token(token) or type(seconds) is not int or seconds <= 0
                 or str(payload.get('token_type', '')).lower() != 'bearer'):

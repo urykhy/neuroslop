@@ -16,6 +16,7 @@ imap:
   # oauth:
   #   client_id: your-client-id
   #   client_secret: your-client-secret
+  #   proxy: http://127.0.0.1:8080  # optional HTTP CONNECT proxy for Google OAuth
   #   # refresh_token is written by Connect Gmail in the Mailbox sidebar.
   password: change-me
   folders: [INBOX]

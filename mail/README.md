@@ -75,6 +75,8 @@ A **Web application** OAuth client (including one configured for Playground) is 
 
 Mailbox refreshes access tokens when needed and keeps them in memory. Gmail IMAP OAuth requires certificate verification and a direct TLS connection to `imap.gmail.com:993`; do not set `ignore_ssl_errors: true` for this mode.
 
+If the Mailbox process cannot reach Google's account-verification or token endpoints directly, add `proxy: http://127.0.0.1:8080` under `imap.oauth` (alongside `client_id` and `client_secret`), restart, and click **Reconnect Gmail**. Use the address of an HTTP CONNECT proxy reachable from the Mailbox process. This proxies the authorization-code exchange, account verification, and token refresh; Google HTTPS certificates are still verified. It does not proxy IMAP, SMTP, or sign-in in your browser. Configure the browser's proxy separately if needed and keep the `127.0.0.1` callback local. Without `imap.oauth.proxy`, backend requests use the standard `HTTPS_PROXY` environment setting if present. `NO_PROXY` exclusions apply in both cases.
+
 ### Send through Gmail with OAuth 2.0
 
 To send with the same connected Gmail account, replace your entire `smtp:` section with:
