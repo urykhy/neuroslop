@@ -20,10 +20,12 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import cherrypy
 import yaml
 from imapclient.exceptions import LoginError
+from openpyxl import Workbook
 from PIL import Image
 
 from mailui.attachments import safe_filename, save_attachment
@@ -31,7 +33,7 @@ from mailui.authentication import summarize_authentication
 from mailui.config import Settings
 from mailui.gmail import GmailTokenError, MAIL_SCOPE, TOKEN_URL, USERINFO_URL, google_json
 from mailui.message import Attachment, header_text, parse
-from mailui.previews import MAX_TEXT, PreviewError, render_preview
+from mailui.previews import MAX_TEXT, XLSX_MIME, PreviewError, render_preview
 from mailui.server import Root, start_server
 from mailui.services import Workers, compose_defaults, extract_pdf, smtp_send
 from mailui.store import Store
@@ -513,6 +515,88 @@ class StorageTests(Fixture):
 
 
 class AttachmentTests(Fixture):
+    def test_xlsx_preview_values_tabs_and_limits(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.title = 'Summary'
+        sheet.append(['PrivateSheetHeader', '<img src=x>', '=2+2', 17])
+        sheet['U2'] = 'Out of bounds'
+        sheet['A101'] = 'Out of bounds'
+        book.create_sheet('Other')['B2'] = 'x' * 513
+        data = BytesIO()
+        book.save(data)
+        book.close()
+        raw = data.getvalue()
+        attachment = Attachment('report.XLSX', 'application/octet-stream', raw)
+
+        payload, mime, pages = render_preview(attachment, self.settings, 1)
+        self.assertEqual((mime, pages), ('application/json', None))
+        self.assertEqual(json.loads(payload), {'sheets': ['Summary', 'Other'],
+                                              'rows': [['PrivateSheetHeader', '<img src=x>', '', '17']], 'limited': True})
+        other = json.loads(render_preview(attachment, self.settings, 2)[0])
+        self.assertEqual(other['rows'], [[], ['', 'x' * 512 + '…']])
+        self.assertTrue(other['limited'])
+        with self.assertRaisesRegex(PreviewError, 'worksheet is not available'):
+            render_preview(attachment, self.settings, 3)
+
+        message = EmailMessage()
+        message['Subject'] = 'Workbook attached'
+        message.set_content('Body')
+        message.add_attachment(raw, maintype='application', subtype=XLSX_MIME.split('/')[1], filename='report.xlsx')
+        self.store.ingest('Archive', 1, [(1, message.as_bytes(), 10)])
+        self.assertEqual(self.subjects(query='PrivateSheetHeader'), [])
+
+    def test_xlsx_preview_rejects_bad_zip_and_oversized_unpacked_data(self):
+        with self.assertLogs('mailui.actions', 'DEBUG') as captured:
+            with self.assertRaisesRegex(PreviewError, 'not a readable .xlsx archive'):
+                render_preview(Attachment('broken.xlsx', XLSX_MIME, b'not a zip'), self.settings, 1)
+        self.assertIn('XLSX preview failed at ZIP archive (BadZipFile)', captured.output[0])
+        with self.assertRaisesRegex(PreviewError, 'older Excel workbook or an encrypted workbook'):
+            render_preview(Attachment('legacy.xlsx', XLSX_MIME, bytes.fromhex('d0cf11e0a1b11ae1')), self.settings, 1)
+        data = BytesIO()
+        with ZipFile(data, 'w', compression=ZIP_DEFLATED) as archive:
+            archive.writestr('compressed.xml', b'x' * 4096)
+        with patch('mailui.previews.MAX_XLSX_UNPACKED', 2048), self.assertRaisesRegex(PreviewError, 'too large'):
+            render_preview(Attachment('large.xlsx', XLSX_MIME, data.getvalue()), self.settings, 1)
+        with self.assertRaisesRegex(PreviewError, 'does not contain an Excel .xlsx workbook'):
+            render_preview(Attachment('not-excel.xlsx', XLSX_MIME, data.getvalue()), self.settings, 1)
+
+    def test_xlsx_preview_accepts_empty_fill_without_losing_date_styles(self):
+        book = Workbook()
+        book.active.append(['Example', datetime(2026, 12, 8, 15, 30)])
+        data = BytesIO()
+        book.save(data)
+        book.close()
+        modified = BytesIO()
+        with ZipFile(data) as original, ZipFile(modified, 'w', compression=ZIP_DEFLATED) as archive:
+            for name in original.namelist():
+                content = original.read(name)
+                if name == 'xl/styles.xml':
+                    self.assertIn(b'<fill><patternFill/></fill>', content)
+                    content = content.replace(b'<fill><patternFill/></fill>', b'<fill/>', 1)
+                archive.writestr(name, content)
+        payload, _, _ = render_preview(Attachment('empty-fill.xlsx', XLSX_MIME, modified.getvalue()), self.settings, 1)
+        self.assertEqual(json.loads(payload)['rows'], [['Example', '2026-12-08 15:30:00']])
+
+    def test_xlsx_preview_rejects_xml_entities(self):
+        book = Workbook()
+        book.active['A1'] = 'Value'
+        data = BytesIO()
+        book.save(data)
+        book.close()
+        modified = BytesIO()
+        with ZipFile(data) as original, ZipFile(modified, 'w', compression=ZIP_DEFLATED) as archive:
+            for name in original.namelist():
+                content = original.read(name)
+                if name == 'xl/worksheets/sheet1.xml':
+                    content = b'<!DOCTYPE worksheet [<!ENTITY x "unexpected">]>' + content.replace(b'>Value<', b'>&x;<')
+                archive.writestr(name, content)
+        with self.assertLogs('mailui.actions', 'DEBUG') as captured:
+            with self.assertRaisesRegex(PreviewError, 'Could not read this spreadsheet'):
+                render_preview(Attachment('entity.xlsx', XLSX_MIME, modified.getvalue()), self.settings, 1)
+        self.assertIn('XLSX preview failed at workbook metadata (ValueError)', captured.output[0])
+        self.assertNotIn('unexpected', captured.output[0])
+
     def test_text_and_image_previews_do_not_render_active_markup(self):
         content = b'<svg><script>alert(1)</script></svg>'
         self.assertEqual(render_preview(Attachment('source.svg', 'image/svg+xml', content), self.settings, 1),

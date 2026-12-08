@@ -3,12 +3,14 @@ import os
 import tempfile
 import time
 from email.message import EmailMessage
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
 import cherrypy
 import webview
 import yaml
+from openpyxl import Workbook
 from PIL import Image
 
 from mailui.attachments import save_attachment
@@ -50,6 +52,13 @@ def main():
         with Image.new('RGB', (40, 30), 'blue') as first, Image.new('RGB', (40, 30), 'green') as second:
             first.save(pdf, save_all=True, append_images=[second])
         message.add_attachment(pdf.read_bytes(), maintype='application', subtype='pdf', filename='preview.pdf')
+        workbook = Workbook()
+        workbook.active['A1'] = '<b>Cell text</b>'
+        workbook.create_sheet('Totals')['A1'] = 42
+        spreadsheet = BytesIO()
+        workbook.save(spreadsheet)
+        workbook.close()
+        message.add_attachment(spreadsheet.getvalue(), maintype='application', subtype='octet-stream', filename='report.xlsx')
         store.ingest('INBOX', 1, [(1, message.as_bytes(), 100), (2, b'Subject: Older message\r\n\r\nOlder', 10)])
         store.change(store.list()[0]['id'], {'action': 'labels', 'value': ['Work']})
         workers = Workers(settings, store)
@@ -260,8 +269,8 @@ def main():
                 wait_for('getComputedStyle(document.querySelector(".email-html td")).overflowWrap', 'normal')
                 wait_for('document.querySelector(".email-html td").clientWidth > 150 ? "wide" : "squeezed"', 'wide')
                 wait_for('document.querySelector(".email-html").scrollWidth > document.querySelector(".email-html").clientWidth ? "scroll" : "no scroll"', 'scroll')
-                wait_for('document.querySelector(".attachment-count")?.textContent', '4')
-                wait_for('document.querySelectorAll(".attachment-card .attachment-info strong").length.toString()', '4')
+                wait_for('document.querySelector(".attachment-count")?.textContent', '5')
+                wait_for('document.querySelectorAll(".attachment-card .attachment-info strong").length.toString()', '5')
                 window.run_js('document.querySelectorAll(".attachment button[aria-expanded]")[0].click(); "preview"')
                 wait_for('document.querySelector(".attachment-card.expanded .attachment-preview") ? "inside card" : ""', 'inside card')
                 wait_for('document.querySelector(".attachment-preview strong")?.textContent ?? ""', 'Formatted preview')
@@ -273,6 +282,11 @@ def main():
                 wait_for('document.querySelector(".attachment-preview img")?.naturalWidth > 0 ? "loaded" : ""', 'loaded')
                 window.run_js('document.querySelector(".preview-pages button:last-child").click(); "next"')
                 wait_for('document.querySelector(".attachment-preview img")?.alt ?? ""', 'preview.pdf, page 2')
+                window.run_js('document.querySelectorAll(".attachment button[aria-expanded]")[3].click(); "xlsx"')
+                wait_for('document.querySelector(".sheet-preview td")?.textContent', '<b>Cell text</b>')
+                window.run_js('const sheet = document.querySelector(".attachment-preview select"); '
+                              'sheet.selectedIndex = 1; sheet.dispatchEvent(new Event("change", {bubbles: true})); "switch sheet"')
+                wait_for('document.querySelector(".sheet-preview td")?.textContent', '42')
                 window.run_js('document.querySelector(".attachment button[aria-expanded=true]").click(); "hide"')
                 wait_for('document.querySelector(".attachment-preview") ? "open" : "hidden"', 'hidden')
                 automate_save_dialog()
