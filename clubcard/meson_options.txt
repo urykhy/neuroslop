@@ -1,0 +1,1 @@
+option('marisa', type: 'feature', value: 'auto', description: 'Benchmark the optional MARISA static trie')
