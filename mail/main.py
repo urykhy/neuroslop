@@ -1,6 +1,7 @@
 import argparse
 import logging
 import os
+from importlib import import_module
 from pathlib import Path
 from threading import Thread
 
@@ -27,6 +28,23 @@ def main():
     no_proxy = ','.join(filter(None, (os.environ.get('no_proxy') or os.environ.get('NO_PROXY'), '127.0.0.1')))
     os.environ['no_proxy'] = os.environ['NO_PROXY'] = no_proxy
     logging.basicConfig(level=logging.WARNING)
+    if desktop:
+        # Create normal GTK scrollbars, not overlay layers that can paint over editors.
+        os.environ['GTK_OVERLAY_SCROLLING'] = '0'
+        try:
+            import webview
+        except ModuleNotFoundError as exc:
+            if exc.name != 'webview':
+                raise
+            parser.error('Desktop mode requires pywebview. Run `uv sync --locked --extra desktop` '
+                         'and launch with `.venv/bin/python main.py`, or use --browser without GTK.')
+        try:
+            import_module('webview.platforms.gtk')
+        except (ImportError, ValueError) as exc:
+            parser.error(f'Cannot load the GTK desktop backend: {exc}. On Debian 13, install '
+                         'python3-gi, gir1.2-gtk-3.0 and gir1.2-webkit2-4.1 and use a venv created with '
+                         '`uv venv --python /usr/bin/python3.13 --system-site-packages`. '
+                         'See README.md, or use --browser without GTK.')
     try:
         settings = Settings(args.config)
         logging.getLogger('mailui.imap').setLevel(settings.imap_log_level)
@@ -57,10 +75,6 @@ def main():
                 Thread(target=launch_browser, args=(url,), daemon=True).start()
             cherrypy.engine.block()
         else:
-            # Create normal GTK scrollbars, not overlay layers that can paint over editors.
-            os.environ['GTK_OVERLAY_SCROLLING'] = '0'
-            import webview
-
             from mailui.attachments import save_attachment
 
             window = webview.create_window('Mailbox', url, width=1280, height=800, min_size=(760, 520))

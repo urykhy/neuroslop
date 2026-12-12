@@ -191,6 +191,9 @@ class Settings:
         compact = ui.get('compact_list', False)
         if type(compact) is not bool:
             raise ValueError('ui.compact_list must be a YAML boolean')
+        threads = ui.get('threaded', False)
+        if type(threads) is not bool:
+            raise ValueError('ui.threaded must be a YAML boolean')
         column = ui.get('sort_column', 'date')
         if not isinstance(column, str) or column not in SORT_DEFAULTS:
             raise ValueError('ui.sort_column must be star, subject, from, or date')
@@ -202,7 +205,8 @@ class Settings:
         if set(sections) - SIDEBAR_SECTIONS:
             raise ValueError('ui.collapsed_sections can contain only folders, labels, and search_folders')
         return {'mail_list_percent': width, 'mail_list_height_percent': height, 'mail_layout': layout,
-                'compact_list': compact, 'sort_column': column, 'sort_order': order, 'collapsed_sections': sections}
+                'compact_list': compact, 'threaded': threads, 'sort_column': column, 'sort_order': order,
+                'collapsed_sections': sections}
 
     def ui_preferences(self):
         with self.lock:
@@ -211,7 +215,7 @@ class Settings:
     def save_ui(self, changes):
         if (not isinstance(changes, dict) or not changes
                 or set(changes) - {'mail_list_percent', 'mail_list_height_percent', 'mail_layout', 'compact_list',
-                                   'sort_column', 'sort_order', 'collapsed_sections'}):
+                                   'threaded', 'sort_column', 'sort_order', 'collapsed_sections'}):
             raise ValueError('Invalid UI settings')
         with self.lock:
             updated = self._mapping(yaml.safe_load(self.path.read_text()), 'configuration')

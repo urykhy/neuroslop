@@ -101,7 +101,7 @@ def main():
             try:
                 wait_for('document.querySelector(".subject")?.textContent ?? ""', 'Desktop smoke test')
                 wait_for('document.querySelector(".sidebar-tools .storage-button + .sync-now") ? "same row" : ""', 'same row')
-                wait_for('Array.from(document.querySelectorAll(".sidebar-tools button, .density-toggle, .layout-toggle")).every(b => '
+                wait_for('Array.from(document.querySelectorAll(".sidebar-tools button, .thread-toggle, .density-toggle, .layout-toggle")).every(b => '
                          'b.querySelector("svg") && b.getAttribute("aria-label") && !b.textContent.trim()).toString()', 'true')
                 wait_for('document.querySelector(".view-tools .density-toggle + .layout-toggle:last-child") ? "adjacent" : ""', 'adjacent')
                 window.run_js('window.standardRowHeight = document.querySelector(".list tbody tr").getBoundingClientRect().height; '
@@ -303,7 +303,7 @@ def main():
                 window.run_js('Array.from(document.querySelectorAll("nav button")).find(b => b.textContent.includes("Trash")).click(); "clicked"')
                 wait_for('document.querySelector(".subject")?.textContent ?? ""', 'Desktop smoke test')
                 assert Settings(config).ui_preferences() == {'mail_list_percent': 75, 'mail_list_height_percent': 47,
-                                                            'mail_layout': 'side_by_side', 'compact_list': True, 'sort_column': 'date',
+                                                            'mail_layout': 'side_by_side', 'compact_list': True, 'threaded': False, 'sort_column': 'date',
                                                             'sort_order': 'desc', 'collapsed_sections': ['folders', 'labels']}
                 store.ingest('Extra', 1, [(uid, f'Subject: Page fixture {uid}\\n\\nBody'.encode(), 200 + uid)
                                          for uid in range(1, 101)])
@@ -356,7 +356,48 @@ def main():
                 wait_for('document.querySelector(".search-window") ? "open" : "closed"', 'closed')
                 wait_for('document.querySelector(".view-title h1")?.textContent', 'All mail')
                 wait_for('document.querySelector(".list .subject")?.textContent.startsWith("Page fixture").toString()', 'true')
-                print('Desktop smoke passed: floating search editor, pagination, sidebar, headers, compose, previews, attachments, and Trash', flush=True)
+                store.ingest('Extra', 1, [
+                    (101, b'Subject: Conversation starter\nMessage-ID: <root@example.org>\n\nEarlier body', 1000),
+                    (102, b'Subject: Conversation answer\nMessage-ID: <answer@example.org>\n'
+                          b'In-Reply-To: <root@example.org>\n\nNew reply body', 1010),
+                ])
+                root_id = next(message['id'] for message in store.list() if message['subject'] == 'Conversation starter')
+                store.change(root_id, {'action': 'read', 'value': True})
+                window.run_js('document.querySelector(".thread-toggle").click(); "thread on"')
+                wait_for('document.querySelector(".thread-toggle")?.getAttribute("aria-pressed")', 'true')
+                wait_for('document.querySelector(".list .subject")?.textContent', 'Conversation starter')
+                wait_for('document.querySelector(".list tbody tr .thread-count")?.textContent', '2')
+                wait_for('[...document.querySelectorAll(".list .subject")].some(b => b.textContent === "Conversation answer").toString()', 'false')
+                window.run_js('document.querySelector(".list .subject").click(); "open thread"')
+                wait_for('[...document.querySelectorAll(".thread-summary")].map(b => b.getAttribute("aria-expanded")).join(",")', 'false,true')
+                wait_for('document.querySelector(".thread-content .email-plain")?.textContent.trim()', 'New reply body')
+                window.run_js('[...document.querySelectorAll(".thread-content .actions button")].find(b => b.textContent.trim() === "Mark read").click(); "read newest"')
+                wait_for('document.querySelector(".thread-message:last-child").classList.contains("has-unread").toString()', 'false')
+                window.run_js('document.querySelector(".thread-summary").click(); "expand old"')
+                wait_for('document.querySelector(".thread-content .email-plain")?.textContent.trim()', 'Earlier body')
+                window.run_js('document.querySelector(".thread-toggle").click(); "thread off"')
+                wait_for('document.querySelector(".list .subject")?.textContent', 'Conversation answer')
+                window.run_js('document.querySelector(".thread-toggle").click(); "thread on again"')
+                wait_for('document.querySelector(".list .subject")?.textContent', 'Conversation starter')
+                window.run_js('document.querySelector(".list .subject").click(); "open read thread"')
+                wait_for('[...document.querySelectorAll(".thread-summary")].map(b => b.getAttribute("aria-expanded")).join(",")', 'false,true')
+                wait_for('document.querySelector(".thread-content .email-plain")?.textContent.trim()', 'New reply body')
+                window.run_js('[...document.querySelectorAll(".thread-tools button")].find(b => b.ariaLabel === "Expand all messages").click(); "expand all"')
+                wait_for('[...document.querySelectorAll(".thread-content .email-plain")].map(p => p.textContent.trim()).join(",")', 'Earlier body,New reply body')
+                wait_for('document.querySelector(".thread-tools button:first-child").disabled.toString()', 'true')
+                window.run_js('[...document.querySelectorAll(".thread-tools button")].find(b => b.ariaLabel === "Collapse all messages").click(); "collapse all"')
+                wait_for('[...document.querySelectorAll(".thread-summary")].map(b => b.getAttribute("aria-expanded")).join(",")', 'false,false')
+                wait_for('document.querySelector(".thread-tools button:last-child").disabled.toString()', 'true')
+                store.ingest('Extra', 1, [(103, b'Subject: Standalone message\n\nSingle body', 1020)])
+                wait_for('document.querySelector(".list .subject")?.textContent', 'Standalone message')
+                wait_for('[...document.querySelectorAll(".thread-summary")].map(b => b.getAttribute("aria-expanded")).join(",")', 'false,false')
+                window.run_js('document.querySelector(".list .subject").click(); "open singleton"')
+                wait_for('document.querySelector(".reader:not(.thread-reader) .email-plain")?.textContent.trim()', 'Single body')
+                wait_for('document.querySelector(".thread-toggle")?.getAttribute("aria-pressed")', 'true')
+                wait_for('[...document.querySelectorAll(".reader .actions button")].some(b => b.textContent.trim() === "Mark unread").toString()', 'true')
+                window.run_js('[...document.querySelectorAll(".reader .actions button")].find(b => b.textContent.trim() === "Mark unread").click(); "mark unread"')
+                wait_for('[...document.querySelectorAll(".reader .actions button")].some(b => b.textContent.trim() === "Mark read").toString()', 'true')
+                print('Desktop smoke passed: search, pagination, threads, sidebar, headers, compose, previews, attachments, and Trash', flush=True)
             except Exception as exc:
                 errors.append(exc)
             finally:

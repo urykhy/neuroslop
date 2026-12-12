@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
 
-  let { messageId, request } = $props();
+  let { messageId, request, sectionId = 'message-headers' } = $props();
   let headers = $state(null);
   let error = $state('');
 
@@ -16,7 +16,7 @@
   });
 </script>
 
-<section id="message-headers" aria-label="Original message headers">
+<section id={sectionId} aria-label="Original message headers">
   <h3>Original message headers</h3>
   {#if error}
     <p role="alert">{error}</p>

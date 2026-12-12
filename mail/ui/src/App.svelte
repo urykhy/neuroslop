@@ -21,6 +21,7 @@
   let listHeight = $state(45);
   let mailLayout = $state('side_by_side');
   let compactList = $state(false);
+  let threaded = $state(false);
   let stacked = $derived(mailLayout === 'stacked');
   let listSize = $derived(stacked ? listHeight : listWidth);
   let layoutLoaded = false;
@@ -43,8 +44,10 @@
   const syncCircumference = 2 * Math.PI * 8;
   let googleSignInUrl = $state('');
   let selected = $state(null);
-  let previewOrdinal = $state(null);
-  let showHeaders = $state(false);
+  let selectedThread = $state(null);
+  let threadMessages = $state([]);
+  let threadState = $state({});
+  let singleView = $state({ preview: null, headers: false });
   let detail = $state(null);
   let error = $state('');
   let notice = $state('');
@@ -84,7 +87,7 @@
     return (await request(path, payload)).json();
   }
 
-  async function load() {
+  async function load(refreshThread = false) {
     const version = ++generation;
     try {
       const params = new URLSearchParams(previewingSearch
@@ -92,6 +95,7 @@
         : { view, name, q: query, offset });
       if (sortColumn) params.set('sort', sortColumn);
       if (order) params.set('order', order);
+      if (layoutLoaded) params.set('threads', threaded ? '1' : '0');
       const next = await api('data?' + params);
       if (version !== generation) return;
       if (!layoutLoaded) {
@@ -101,6 +105,7 @@
         listHeight = next.ui.mail_list_height_percent;
         mailLayout = next.ui.mail_layout;
         compactList = next.ui.compact_list;
+        threaded = next.ui.threaded;
         collapsedSections = next.ui.collapsed_sections;
         layoutLoaded = true;
       }
@@ -115,7 +120,14 @@
         return;
       }
       if (selected !== null) {
-        if (!data.messages.some(message => message.id === selected)) clearSelection();
+        if (selectedThread !== null) {
+          const representative = data.messages.find(message => message.thread_id === selectedThread);
+          if (!representative) clearSelection();
+          else {
+            selected = representative.id;
+            await loadThread(selected, refreshThread);
+          }
+        } else if (!data.messages.some(message => message.id === selected)) clearSelection();
         else await loadDetail(selected);
       }
     } catch (problem) {
@@ -126,9 +138,11 @@
   function clearSelection() {
     detailGeneration++;
     selected = null;
+    selectedThread = null;
+    threadMessages = [];
+    threadState = {};
     detail = null;
-    previewOrdinal = null;
-    showHeaders = false;
+    singleView = { preview: null, headers: false };
   }
 
   async function loadDetail(id) {
@@ -138,6 +152,71 @@
       if (selected === id && detailGeneration === version) detail = message;
     } catch (problem) {
       if (selected === id && detailGeneration === version) error = problem.message;
+    }
+  }
+
+  async function loadThread(id, refresh = false) {
+    const version = ++detailGeneration;
+    try {
+      const { messages } = await api(`data?id=${id}&mode=thread`);
+      if (selected !== id || detailGeneration !== version) return;
+      const newest = messages.at(-1)?.id;
+      const newestChanged = newest !== threadMessages.at(-1)?.id;
+      for (const member of messages) {
+        threadState[member.id] ??= { open: !member.is_read, detail: null, loading: false, error: '', headers: false, preview: null };
+        const state = threadState[member.id];
+        if (messages.length === 1 || (newestChanged && member.id === newest)) state.open = true;
+        if (state.detail) state.detail.is_read = member.is_read;
+      }
+      threadMessages = messages;
+      if (messages.length === 1) {
+        const [member] = messages;
+        const state = threadState[member.id];
+        if (!state.visitedSingle) {
+          state.visitedSingle = true;
+          if (!member.is_read && view !== 'trash') {
+            await mutate('read', member.id, true);
+            return;
+          }
+        }
+      }
+      for (const member of messages) {
+        if (detailGeneration !== version) break;
+        const state = threadState[member.id];
+        if (state.open && (refresh || (!state.detail && !state.error))) await loadThreadMessage(member.id);
+      }
+    } catch (problem) {
+      if (selected === id && detailGeneration === version) error = problem.message;
+    }
+  }
+
+  async function loadThreadMessage(id) {
+    const state = threadState[id];
+    if (!state || state.loading) return;
+    state.loading = true;
+    state.error = '';
+    try {
+      const message = await api(`data?id=${id}`);
+      if (threadState[id] === state) state.detail = message;
+    } catch (problem) {
+      if (threadState[id] === state) state.error = problem.message;
+    } finally {
+      state.loading = false;
+    }
+  }
+
+  function toggleThreadMessage(id) {
+    const state = threadState[id];
+    state.open = !state.open;
+    if (state.open) loadThreadMessage(id);
+  }
+
+  async function setThreadExpansion(open) {
+    const members = threadMessages.map(({ id }) => [id, threadState[id]]);
+    for (const [, state] of members) state.open = open;
+    if (!open) return;
+    for (const [id, state] of members) {
+      if (threadState[id] === state && state.open && !state.detail) await loadThreadMessage(id);
     }
   }
 
@@ -209,6 +288,16 @@
     savePreferences({ compact_list: compactList });
   }
 
+  function toggleThreads() {
+    if (!layoutLoaded) return;
+    threaded = !threaded;
+    offset = 0;
+    clearSelection();
+    data.messages = [];
+    savePreferences({ threaded });
+    load();
+  }
+
   function toggleLayout() {
     if (drag || !layoutLoaded) return;
     mailLayout = stacked ? 'side_by_side' : 'stacked';
@@ -255,11 +344,18 @@
   }
 
   async function open(message) {
+    if (threaded) {
+      if (selectedThread === message.thread_id) return;
+      clearSelection();
+      selected = message.id;
+      selectedThread = message.thread_id;
+      await loadThread(message.id);
+      return;
+    }
     if (selected === message.id && detail) return;
     selected = message.id;
     detail = null;
-    previewOrdinal = null;
-    showHeaders = false;
+    singleView = { preview: null, headers: false };
     if (!message.is_read && view !== 'trash') {
       await mutate('read', message.id, true);
     } else {
@@ -301,20 +397,20 @@
     notice = '';
     try {
       const result = await api('change', { action, id, value });
-      if (action === 'delete' || action === 'restore') clearSelection();
+      if ((action === 'delete' || action === 'restore') && selectedThread === null) clearSelection();
       if (result.auto_starred) notice = 'Message restored and starred so retention will keep it in every restored folder.';
       else if (action === 'restore') notice = 'Message restored.';
       else if (action === 'delete') notice = 'Message moved to Trash.';
-      await load();
+      await load(true);
     } catch (problem) {
       error = problem.message;
     }
   }
 
-  function changeLabel(label, checked) {
-    const old = detail.labels;
+  function changeLabel(message, label, checked) {
+    const old = message.labels;
     const labels = checked ? [...new Set([...old, label])] : old.filter(item => item !== label);
-    mutate('labels', detail.id, labels);
+    mutate('labels', message.id, labels);
   }
 
   function openSearch(edit = false) {
@@ -394,7 +490,7 @@
     return Object.hasOwn(data.label_colors, label) ? data.label_colors[label] : 'var(--accent)';
   }
 
-  async function beginCompose(mode = 'new') {
+  async function beginCompose(mode = 'new', message = detail) {
     if (compose) {
       composeWindow?.focus();
       return;
@@ -402,7 +498,7 @@
     if (composeOpening) return;
     composeOpening = true;
     try {
-      const original = mode === 'new' ? null : detail.id;
+      const original = mode === 'new' ? null : message.id;
       const defaults = original ? await api(`data?id=${original}&mode=${mode}`) : { to: '', cc: '', subject: '', body: '' };
       showCc = !!defaults.cc;
       showBcc = false;
@@ -448,10 +544,9 @@
     }
   }
 
-  async function download(attachment) {
+  async function download(attachment, id) {
     error = '';
     try {
-      const { id } = detail;
       if (desktop) {
         const result = await api('change', { action: 'save-attachment', id, ordinal: attachment.ordinal });
         if (result.saved) notice = 'Attachment saved.';
@@ -593,6 +688,9 @@
             </button>
           </nav>
         {/if}
+        <button class="reader-button icon-button thread-toggle" class:featured={threaded} aria-pressed={threaded}
+          aria-label="Group messages into threads" title={threaded ? 'Show individual messages' : 'Group messages into threads'}
+          onclick={toggleThreads}><ReaderIcon name="thread" /></button>
         <button class="reader-button icon-button density-toggle" class:featured={compactList} aria-pressed={compactList}
           aria-label="Compact message list" title={compactList ? 'Switch to standard row spacing' : 'Switch to compact row spacing'}
           onclick={toggleDensity}><ReaderIcon name="density" /></button>
@@ -617,9 +715,12 @@
           <tbody>
             {#each data.messages as message (message.id)}
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the subject button provides keyboard access; preserve table semantics) -->
-              <tr class:unread={!message.is_read} class:chosen={selected === message.id} onclick={() => open(message)}>
+              <tr class:unread={!(message.thread_is_read ?? message.is_read)} class:chosen={selected === message.id} onclick={() => open(message)}>
                 <td><button class="star" class:gold={message.starred} disabled={view === 'trash'} aria-label={message.starred ? 'Remove star' : 'Star message'} aria-pressed={!!message.starred} onclick={(event) => { event.stopPropagation(); mutate('star', message.id, !message.starred); }}>{message.starred ? '★' : '☆'}</button></td>
                 <td><button class="subject" title={message.subject}>{message.subject || '(No subject)'}</button>
+                  {#if message.thread_count > 1}
+                    <span class="thread-count" title={`${message.thread_count} messages in this view`} aria-label={`${message.thread_count} messages in this view`}>{message.thread_count}</span>
+                  {/if}
                   {#each message.labels as label (label)}
                     <span class="label-chip" style:--label-color={labelColor(label)} title={label}>{label}</span>
                   {/each}
@@ -641,20 +742,19 @@
         aria-valuemin="25" aria-valuemax="75" aria-valuenow={listSize}
         onpointerdown={resizeStart} onpointermove={resizeMove} onpointerup={resizeEnd}
         onpointercancel={resizeEnd} onlostpointercapture={resizeEnd} onkeydown={resizeKey}></div>
-      {#if detail}
-        <section class="reader" aria-label="Message reader">
+      {#snippet messageView(detail, controls, standalone)}
           <div class="actions" role="group" aria-label="Message actions">
-            <button class="reader-button back-to-list" onclick={clearSelection}><ReaderIcon name="back" />Back to list</button>
+            {#if standalone}<button class="reader-button back-to-list" onclick={clearSelection}><ReaderIcon name="back" />Back to list</button>{/if}
             {#if detail.trashed_at !== null}
               <button class="reader-button featured" onclick={() => mutate('restore', detail.id)}><ReaderIcon name="restore" />Restore</button>
             {:else}
-              <button class="reader-button featured" onclick={() => beginCompose('reply')}><ReaderIcon name="reply" />Reply</button>
-              <button class="reader-button" onclick={() => beginCompose('reply-all')}><ReaderIcon name="reply-all" />Reply all</button>
-              <button class="reader-button" onclick={() => beginCompose('forward')}><ReaderIcon name="forward" />Forward</button>
+              <button class="reader-button featured" onclick={() => beginCompose('reply', detail)}><ReaderIcon name="reply" />Reply</button>
+              <button class="reader-button" onclick={() => beginCompose('reply-all', detail)}><ReaderIcon name="reply-all" />Reply all</button>
+              <button class="reader-button" onclick={() => beginCompose('forward', detail)}><ReaderIcon name="forward" />Forward</button>
               <button class="reader-button" onclick={() => mutate('read', detail.id, !detail.is_read)}><ReaderIcon name="mail" />Mark {detail.is_read ? 'unread' : 'read'}</button>
             {/if}
-            <button class="reader-button headers-toggle" aria-expanded={showHeaders} onclick={() => { showHeaders = !showHeaders; }}>
-              <ReaderIcon name="headers" />{showHeaders ? 'Hide headers' : 'Show headers'}
+            <button class="reader-button headers-toggle" aria-expanded={controls.headers} onclick={() => { controls.headers = !controls.headers; }}>
+              <ReaderIcon name="headers" />{controls.headers ? 'Hide headers' : 'Show headers'}
             </button>
             {#if detail.trashed_at === null}
               <button class="reader-button delete-message" onclick={() => mutate('delete', detail.id)}><ReaderIcon name="trash" />Delete</button>
@@ -665,13 +765,13 @@
             <h2>{detail.subject || '(No subject)'}</h2>
           </div>
           <div class="message-meta"><b>From:</b> {detail.sender}<br /><b>To:</b> {detail.recipients}<br />{date(detail.date)}</div>
-          {#if showHeaders}
-            {#key detail.id}<MessageHeaders messageId={detail.id} {request} />{/key}
+          {#if controls.headers}
+            {#key detail.id}<MessageHeaders messageId={detail.id} {request} sectionId={standalone ? 'message-headers' : `message-headers-${detail.id}`} />{/key}
           {/if}
           {#if data.labels.length && detail.trashed_at === null}
             <div class="label-controls">
               {#each data.labels as label (label)}
-                <label style:--label-color={labelColor(label)}><input type="checkbox" checked={detail.labels.includes(label)} onchange={(event) => changeLabel(label, event.currentTarget.checked)} /> {label}</label>
+                <label style:--label-color={labelColor(label)}><input type="checkbox" checked={detail.labels.includes(label)} onchange={(event) => changeLabel(detail, label, event.currentTarget.checked)} /> {label}</label>
               {/each}
             </div>
           {/if}
@@ -682,11 +782,11 @@
             <div class="email-plain">{detail.body}</div>
           {/if}
           {#if detail.attachments.length}
-            <section class="attachments" aria-labelledby="attachments-heading">
-              <h3 id="attachments-heading"><ReaderIcon name="clip" />Attachments <span class="attachment-count">{detail.attachments.length}</span></h3>
+            <section class="attachments" aria-labelledby={`attachments-heading-${detail.id}`}>
+              <h3 id={`attachments-heading-${detail.id}`}><ReaderIcon name="clip" />Attachments <span class="attachment-count">{detail.attachments.length}</span></h3>
               <ul class="attachment-list">
                 {#each detail.attachments as attachment (attachment.ordinal)}
-                  {@const expanded = previewOrdinal === attachment.ordinal}
+                  {@const expanded = controls.preview === attachment.ordinal}
                   <li class="attachment-card" class:expanded>
                     <div class="attachment">
                       <span class="attachment-icon"><ReaderIcon name="file" /></span>
@@ -696,12 +796,12 @@
                         {#if attachment.ocr_state === 'failed'}<small class="attachment-warning">Text extraction incomplete</small>{/if}
                       </div>
                       <div class="attachment-actions">
-                        <button class="reader-button" aria-label={`Download ${attachment.name}`} onclick={() => download(attachment)}>
+                        <button class="reader-button" aria-label={`Download ${attachment.name}`} onclick={() => download(attachment, detail.id)}>
                           <ReaderIcon name="download" />Download
                         </button>
                         {#if attachment.preview}
                           <button class="reader-button" aria-label={`${expanded ? 'Hide preview of' : 'Preview'} ${attachment.name}`} aria-expanded={expanded}
-                            onclick={() => { previewOrdinal = expanded ? null : attachment.ordinal; }}>
+                            onclick={() => { controls.preview = expanded ? null : attachment.ordinal; }}>
                             <ReaderIcon name="preview" />{expanded ? 'Hide preview' : 'Preview'}
                           </button>
                         {/if}
@@ -717,6 +817,62 @@
               </ul>
             </section>
           {/if}
+      {/snippet}
+      {#if selectedThread !== null && threadMessages.length === 1}
+        {@const state = threadState[threadMessages[0].id]}
+        <section class="reader" aria-label="Message reader">
+          {#if state.detail}
+            {@render messageView(state.detail, state, true)}
+          {:else if state.error}
+            <p role="alert">{state.error}</p>
+          {:else}
+            <p role="status">Loading message…</p>
+          {/if}
+        </section>
+      {:else if selectedThread !== null && threadMessages.length > 1}
+        <section class="reader thread-reader" aria-label="Thread reader">
+          <div class="thread-toolbar actions">
+            <button class="reader-button back-to-list" onclick={clearSelection}><ReaderIcon name="back" />Back to list</button>
+            <span><ReaderIcon name="thread" />{threadMessages.length} {threadMessages.length === 1 ? 'message' : 'messages'}</span>
+            <div class="thread-tools" role="group" aria-label="Thread display controls">
+              <button class="reader-button icon-button" type="button" title="Expand all messages" aria-label="Expand all messages"
+                disabled={threadMessages.every(member => threadState[member.id].open)} onclick={() => setThreadExpansion(true)}>
+                <ReaderIcon name="expand-all" />
+              </button>
+              <button class="reader-button icon-button" type="button" title="Collapse all messages" aria-label="Collapse all messages"
+                disabled={threadMessages.every(member => !threadState[member.id].open)} onclick={() => setThreadExpansion(false)}>
+                <ReaderIcon name="collapse-all" />
+              </button>
+            </div>
+          </div>
+          {#each threadMessages as member (member.id)}
+            {@const state = threadState[member.id]}
+            <article class="thread-message" class:has-unread={!member.is_read}>
+              <button class="thread-summary" aria-expanded={state.open} aria-controls={`thread-message-${member.id}`}
+                onclick={() => toggleThreadMessage(member.id)}>
+                <span class="thread-indicator" aria-hidden="true">{state.open ? '▾' : '▸'}</span>
+                <span class="thread-summary-copy"><strong>{member.subject || '(No subject)'}</strong><small>{member.sender}</small></span>
+                <time datetime={member.date == null ? undefined : new Date(member.date * 1000).toISOString()}>{date(member.date)}</time>
+              </button>
+              <div id={`thread-message-${member.id}`} class="thread-content" hidden={!state.open}>
+                {#if state.open}
+                  {#if state.detail}
+                    {@render messageView(state.detail, state, false)}
+                  {:else if state.error}
+                    <p role="alert">{state.error}</p>
+                  {:else}
+                    <p role="status">Loading message…</p>
+                  {/if}
+                {/if}
+              </div>
+            </article>
+          {/each}
+        </section>
+      {:else if selectedThread !== null}
+        <section class="reader empty-reader" role="status">Loading messages…</section>
+      {:else if detail}
+        <section class="reader" aria-label="Message reader">
+          {@render messageView(detail, singleView, true)}
         </section>
       {:else}
         <section class="reader empty-reader"><span>✉</span>Select a message to read it.</section>

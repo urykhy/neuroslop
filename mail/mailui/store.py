@@ -6,7 +6,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .message import fingerprint, parse
+from .message import fingerprint, parse, thread_ids
 from .morphology import russian_index_text
 from .previews import searchable_attachment_text
 from .search import search_filter
@@ -34,7 +34,8 @@ class Store:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, digest TEXT NOT NULL UNIQUE, raw BLOB NOT NULL,
                 subject TEXT NOT NULL, sender TEXT NOT NULL, recipients TEXT NOT NULL,
                 body TEXT NOT NULL, html TEXT NOT NULL, starred INTEGER NOT NULL DEFAULT 0,
-                is_read INTEGER NOT NULL DEFAULT 0, labels TEXT NOT NULL DEFAULT '[]', trashed_at REAL
+                is_read INTEGER NOT NULL DEFAULT 0, labels TEXT NOT NULL DEFAULT '[]', trashed_at REAL,
+                thread_ids TEXT NOT NULL DEFAULT '[]'
               );
               CREATE TABLE IF NOT EXISTS memberships (
                 message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -61,6 +62,41 @@ class Store:
                 db.execute('ALTER TABLE attachments ADD COLUMN size_bytes INTEGER')
                 db.commit()
             self._setup_search_indexes(db)
+            self._setup_threads(db)
+
+    @staticmethod
+    def _setup_threads(db):
+        if any(row['name'] == 'thread_ids' for row in db.execute('PRAGMA table_info(messages)')):
+            return
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if not any(row['name'] == 'thread_ids' for row in db.execute('PRAGMA table_info(messages)')):
+                db.execute("ALTER TABLE messages ADD COLUMN thread_ids TEXT NOT NULL DEFAULT '[]'")
+                rows = db.execute('SELECT id, raw FROM messages')
+                db.executemany('UPDATE messages SET thread_ids=? WHERE id=?',
+                               ((json.dumps(thread_ids(raw)), mid) for mid, raw in rows))
+
+    @staticmethod
+    def _register_threads(db):
+        # Connect messages sharing a Message-ID or a reply reference, including
+        # replies to a common ancestor that isn't in the local database.
+        parents = {}
+        owners = {}
+
+        def root(mid):
+            while mid != parents[mid]:
+                parents[mid] = parents[parents[mid]]
+                mid = parents[mid]
+            return mid
+
+        for mid, links in db.execute('SELECT id, thread_ids FROM messages ORDER BY id'):
+            parents[mid] = mid
+            for link in json.loads(links):
+                first, second = sorted((root(mid), root(owners.setdefault(link, mid))))
+                parents[second] = first
+        groups = {mid: root(mid) for mid in parents}
+        db.create_function('mail_thread', 1, groups.get, deterministic=True)
+        return groups
 
     @staticmethod
     def _setup_search_indexes(db):
@@ -109,8 +145,8 @@ class Store:
     def _insert(self, db, raw, digest):
         fields, attachments = parse(raw)
         inserted = db.execute('''INSERT INTO messages
-            (digest, raw, subject, sender, recipients, body, html) VALUES (?,?,?,?,?,?,?)''',
-            (digest, raw, *(fields[f] for f in (*MESSAGE_FIELDS, 'html'))))
+            (digest, raw, subject, sender, recipients, body, html, thread_ids) VALUES (?,?,?,?,?,?,?,?)''',
+            (digest, raw, *(fields[f] for f in (*MESSAGE_FIELDS, 'html')), json.dumps(thread_ids(raw))))
         mid = inserted.lastrowid
         values = (*(fields[f] for f in MESSAGE_FIELDS), '', searchable_attachment_text(attachments))
         db.execute(INSERT_INDEX, (mid, *values))
@@ -308,7 +344,8 @@ class Store:
     def page(self, **options):
         return self._messages(with_total=True, **options)
 
-    def _messages(self, view='all', name='', query='', limit=100, offset=0, order='desc', sort_by='date', *, with_total=False):
+    def _messages(self, view='all', name='', query='', limit=100, offset=0, order='desc', sort_by='date', *,
+                  with_total=False, threaded=False):
         if order not in ('asc', 'desc'):
             raise ValueError('Sort order must be asc or desc')
         columns = {'date': 'date', 'star': 'm.starred', 'subject': 'mail_sort_key(m.subject)',
@@ -318,7 +355,8 @@ class Store:
         direction = 'ASC' if order == 'asc' else 'DESC'
         ties = f'm.id {direction}' if sort_by == 'date' else 'date DESC, m.id DESC'
         ordering = f'{columns[sort_by]} {direction}, {ties}'
-        where = ['m.trashed_at IS NOT NULL' if view == 'trash' else 'm.trashed_at IS NULL']
+        visibility = 'm.trashed_at IS NOT NULL' if view == 'trash' else 'm.trashed_at IS NULL'
+        where = [visibility]
         parameters = []
         date = 'COALESCE(MAX(CASE WHEN x.kind=\'received\' THEN x.arrival END),MAX(x.arrival))'
         if view == 'folder':
@@ -343,20 +381,52 @@ class Store:
         count_column = ', COUNT(*) OVER () AS page_total' if with_total else ''
         total = 0
         with self.transaction() as db:
-            rows = db.execute(f'''SELECT m.id,m.subject,m.sender,m.recipients,m.starred,m.is_read,m.labels,
-                {date} AS date{count_column} {source}
-                GROUP BY m.id ORDER BY {ordering} LIMIT ? OFFSET ?''', (*parameters, limit, offset)).fetchall()
+            if threaded:
+                self._register_threads(db)
+                sql = f'''WITH candidates AS (
+                    SELECT m.id,m.subject,m.sender,m.recipients,m.starred,m.is_read,m.labels,
+                           {date} AS date, mail_thread(m.id) AS thread_id {source} GROUP BY m.id
+                ), activity AS (
+                    SELECT thread_id, MAX(date) AS latest FROM (
+                        SELECT mail_thread(m.id) AS thread_id, {date} AS date
+                        FROM messages m JOIN memberships x ON x.message_id=m.id WHERE {visibility} GROUP BY m.id
+                    ) GROUP BY thread_id
+                ), ranked AS (
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY date, id) AS position,
+                           COUNT(*) OVER (PARTITION BY thread_id) AS thread_count,
+                           MIN(is_read) OVER (PARTITION BY thread_id) AS thread_is_read FROM candidates
+                ) SELECT m.id,m.subject,m.sender,m.recipients,m.starred,m.is_read,m.labels,
+                         m.thread_id,m.thread_count,m.thread_is_read,a.latest AS date{count_column}
+                  FROM ranked m JOIN activity a USING(thread_id)
+                  WHERE m.position=1 ORDER BY {ordering} LIMIT ? OFFSET ?'''
+            else:
+                sql = f'''SELECT m.id,m.subject,m.sender,m.recipients,m.starred,m.is_read,m.labels,
+                    {date} AS date{count_column} {source}
+                    GROUP BY m.id ORDER BY {ordering} LIMIT ? OFFSET ?'''
+            rows = db.execute(sql, (*parameters, limit, offset)).fetchall()
             if with_total:
                 if rows:
                     total = rows[0]['page_total']
                 elif offset or not limit:
                     # A page that disappeared after retention/delete has no row carrying the count.
-                    total = db.execute(f'SELECT COUNT(DISTINCT m.id) {source}', parameters).fetchone()[0]
+                    counted = 'mail_thread(m.id)' if threaded else 'm.id'
+                    total = db.execute(f'SELECT COUNT(DISTINCT {counted}) {source}', parameters).fetchone()[0]
         records = [self._row(row) for row in rows]
         if with_total:
             for record in records:
                 del record['page_total']
         return records, total
+
+    def thread_members(self, mid):
+        with self.transaction() as db:
+            groups = self._register_threads(db)
+            if mid not in groups:
+                raise LookupError('Message is no longer available')
+            return [dict(row) for row in db.execute('''SELECT m.id,m.subject,m.sender,m.is_read,
+                COALESCE(MAX(CASE WHEN x.kind='received' THEN x.arrival END),MAX(x.arrival)) AS date
+                FROM messages m JOIN memberships x ON x.message_id=m.id WHERE mail_thread(m.id)=?
+                AND (m.trashed_at IS NULL)=(SELECT trashed_at IS NULL FROM messages WHERE id=?)
+                GROUP BY m.id ORDER BY date,m.id''', (groups[mid], mid))]
 
     def detail(self, mid):
         with self.transaction() as db:

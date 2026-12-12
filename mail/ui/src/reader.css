@@ -71,3 +71,16 @@
 .attachment-info small { display: block; margin-block-start: 2px; }
 .attachment-info .attachment-warning { color: #92400e; }
 .attachment-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-inline-start: auto; }
+.thread-count { display: inline-block; margin: 0 4px 2px 0; padding: 1px 5px; border-radius: 6px; background: var(--accent-tint); color: var(--accent-hover); font-size: 11px; }
+.thread-toolbar { align-items: center; gap: 8px; margin-bottom: 10px; }
+.thread-toolbar > span { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-weight: 650; }
+.thread-tools { display: flex; gap: 4px; margin-inline-start: auto; }
+.thread-message { margin-bottom: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.thread-summary { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 7px; background: var(--mist); color: var(--ink); text-align: left; }
+.thread-summary:hover, .thread-message.has-unread .thread-summary { background: var(--accent-tint); }
+.thread-summary-copy { display: grid; min-width: 0; flex: 1; }
+.thread-summary-copy > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.thread-summary-copy small, .thread-summary time { color: var(--muted); font-size: 12px; }
+.thread-summary time { text-align: right; }
+.thread-indicator { color: var(--accent); }
+.thread-content { padding: 10px; border-top: 1px solid var(--border); }

@@ -14,7 +14,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -79,6 +79,47 @@ retention: {per_folder: 2, received_total: 3, sent: 2}
 
 
 class ModeTests(unittest.TestCase):
+    def test_desktop_mode_explains_missing_pywebview_before_startup(self):
+        import main
+
+        with (
+            patch.object(sys, 'argv', ['main.py']),
+            patch.dict(sys.modules, {'webview': None}),
+            patch.dict(main.os.environ),
+            patch.object(main.os, 'umask'),
+            patch.object(main, 'Settings') as settings,
+            patch('sys.stderr', new_callable=StringIO) as stderr,
+        ):
+            with self.assertRaises(SystemExit) as exc:
+                main.main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn('uv sync --locked --extra desktop', stderr.getvalue())
+        self.assertIn('--browser', stderr.getvalue())
+        settings.assert_not_called()
+
+    def test_desktop_mode_explains_gtk_backend_import_failure(self):
+        import main
+
+        for error in (ModuleNotFoundError("No module named 'gi'"), ValueError('Namespace WebKit2 not available')):
+            with (
+                self.subTest(error=error),
+                patch.object(sys, 'argv', ['main.py']),
+                patch.dict(sys.modules, {'webview': Mock()}),
+                patch.dict(main.os.environ),
+                patch.object(main.os, 'umask'),
+                patch.object(main, 'Settings') as settings,
+                patch.object(main, 'import_module', side_effect=error) as load_backend,
+                patch('sys.stderr', new_callable=StringIO) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as exc:
+                    main.main()
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn(str(error), stderr.getvalue())
+                self.assertIn('--system-site-packages', stderr.getvalue())
+                self.assertIn('--browser', stderr.getvalue())
+                load_backend.assert_called_once_with('webview.platforms.gtk')
+                settings.assert_not_called()
+
     def test_service_modes_do_not_import_gui_modules(self):
         # A fresh interpreter catches even attempted (and caught) optional imports.
         script = '''
@@ -193,6 +234,48 @@ class AuthenticationTests(Fixture):
 
 
 class StorageTests(Fixture):
+    def test_threaded_pages_use_first_matching_message_and_preserve_message_filters(self):
+        self.settings.global_limit = 10
+        def thread_mail(subject, headers):
+            return f'Subject: {subject}\n{headers}\n\nBody'.encode()
+
+        self.store.ingest('Archive', 1, [
+            (1, thread_mail('Re: Project', 'Message-ID: <child@example.org>\nIn-Reply-To: <parent@example.org>'), 20),
+            (2, thread_mail('Re: Project update', 'Message-ID: <leaf@example.org>\nReferences:\n <child@example.org>'), 30),
+        ])
+        self.store.ingest('INBOX', 1, [
+            (1, thread_mail('Project', 'Message-ID: <parent@example.org>'), 10),
+            (2, thread_mail('Project', 'Message-ID: <unrelated@example.org>'), 25),
+        ])
+        # A mailbox created before threading must produce the same result after local backfill.
+        with self.store.transaction(write=True) as db:
+            db.execute('ALTER TABLE messages DROP COLUMN thread_ids')
+        self.store = Store(Settings(self.config))
+        inbox = self.store.list(view='folder', name='INBOX', order='asc')
+        parent, unrelated = (row['id'] for row in inbox)
+        child = self.id('Re: Project')
+        leaf = self.id('Re: Project update')
+        self.store.change(parent, {'action': 'read', 'value': True})
+
+        rows, total = self.store.page(threaded=True, order='desc', limit=1)
+        self.assertEqual((total, rows[0]['id'], rows[0]['thread_count'], rows[0]['date']), (2, parent, 3, 30))
+        self.assertTrue(rows[0]['is_read'])
+        self.assertFalse(rows[0]['thread_is_read'])
+        self.assertEqual(self.store.page(threaded=True, offset=3), ([], 2))
+        self.assertEqual(self.store.page(threaded=True, order='asc', limit=1, offset=1)[0][0]['id'], parent)
+        inbox_rows, _ = self.store.page(threaded=True, view='folder', name='INBOX')
+        self.assertEqual([(row['id'], row['date']) for row in inbox_rows], [(parent, 30), (unrelated, 25)])
+        self.assertEqual(self.store.page(threaded=True, query='subject:update')[0][0]['id'], leaf)
+        archive, _ = self.store.page(threaded=True, view='folder', name='Archive')
+        self.assertEqual((archive[0]['id'], archive[0]['thread_count']), (child, 2))
+        self.assertEqual([msg['id'] for msg in self.store.thread_members(leaf)], [parent, child, leaf])
+        self.store.change(child, {'action': 'delete'})
+        self.assertEqual([msg['id'] for msg in self.store.thread_members(parent)], [parent, leaf])
+        self.assertEqual([msg['id'] for msg in self.store.thread_members(child)], [child])
+        self.store.change(leaf, {'action': 'delete'})
+        self.assertEqual([(row['id'], row['date']) for row in self.store.page(threaded=True)[0]],
+                         [(unrelated, 25), (parent, 10)])
+
     def test_storage_stats_deduplicate_memberships_and_match_saved_searches(self):
         self.settings.save_search('Trips', 'subject:vac')
         self.settings.save_search('Empty', 'subject:missing')
@@ -1180,7 +1263,7 @@ class HTTPTests(Fixture):
         with open_local(attachment, timeout=5) as response:
             self.assertEqual(response.read(), b'%PDF-1.7 placeholder')
         self.assertEqual(data['ui'], {'mail_list_percent': 54, 'mail_list_height_percent': 45,
-                                      'mail_layout': 'side_by_side', 'compact_list': False, 'sort_column': 'date',
+                                      'mail_layout': 'side_by_side', 'compact_list': False, 'threaded': False, 'sort_column': 'date',
                                       'sort_order': 'desc', 'collapsed_sections': []})
         with self.assertLogs('mailui.actions', level='DEBUG') as captured:
             headers_text = api(f'data?id={earlier_id}&mode=headers')['headers']
@@ -1210,10 +1293,15 @@ class HTTPTests(Fixture):
         api('change', {'action': 'save-ui', 'preferences': {'mail_layout': 'stacked', 'mail_list_height_percent': 60,
                                                            'compact_list': True}})
         self.assertEqual(Settings(self.config).ui_preferences(), {'mail_list_percent': 65, 'mail_list_height_percent': 60,
-                                                                  'mail_layout': 'stacked', 'compact_list': True, 'sort_column': 'subject',
+                                                                  'mail_layout': 'stacked', 'compact_list': True, 'threaded': False, 'sort_column': 'subject',
                                                                   'sort_order': 'asc', 'collapsed_sections': ['folders', 'labels']})
         with self.assertRaisesRegex(ValueError, 'compact_list'):
             self.settings.save_ui({'compact_list': 'true'})
+        self.assertEqual(api('data?threads=1')['messages'][0]['thread_count'], 1)
+        self.assertEqual(api(f'data?id={mid}&mode=thread')['messages'][0]['id'], mid)
+        self.assertTrue(api('change', {'action': 'save-ui', 'preferences': {'threaded': True}})['ui']['threaded'])
+        self.assertIn('thread_id', api('data')['messages'][0])
+        self.assertNotIn('thread_id', api('data?threads=0')['messages'][0])
         with self.assertRaisesRegex(ValueError, 'mail_layout'):
             self.settings.save_ui({'mail_layout': 'unknown'})
         with self.assertRaisesRegex(ValueError, 'mail_list_height_percent'):

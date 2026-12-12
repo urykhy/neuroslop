@@ -75,7 +75,7 @@ class API:
 
     @cherrypy.expose
     @cherrypy.tools.json_out()
-    def data(self, view='all', name='', q='', offset='0', id=None, mode=None, order=None, sort=None):
+    def data(self, view='all', name='', q='', offset='0', id=None, mode=None, order=None, sort=None, threads=None):
         self._require_token()
         if cherrypy.request.method != 'GET':
             raise cherrypy.HTTPError(405)
@@ -88,6 +88,8 @@ class API:
                     headers = header_text(self.store.raw(mid))
                     ACTION_LOG.debug('Opened message headers: id=%d', mid)
                     return {'headers': headers}
+                if mode == 'thread':
+                    return {'messages': self.store.thread_members(mid)}
                 if mode is not None:
                     if mode not in ('reply', 'reply-all', 'forward'):
                         raise ValueError('Unknown compose action')
@@ -107,13 +109,16 @@ class API:
                     raise LookupError('This search folder no longer exists')
                 q = searches[name]
             ui = self.settings.ui_preferences()
+            if threads is not None and threads not in ('0', '1'):
+                raise ValueError('threads must be 0 or 1')
+            threaded = ui['threaded'] if threads is None else threads == '1'
             column = ui['sort_column'] if sort is None else sort
             if not isinstance(column, str) or column not in SORT_DEFAULTS:
                 raise ValueError('Sort column must be star, subject, from, or date')
             if order is None:
                 order = ui['sort_order'] if column == ui['sort_column'] else SORT_DEFAULTS.get(column, 'desc')
             records, total = self.store.page(view=view, name=name, query=q, limit=PAGE_SIZE, offset=start,
-                                             order=order, sort_by=column)
+                                             order=order, sort_by=column, threaded=threaded)
             unread = self.store.sidebar_counts()
             return {'messages': records, 'total_messages': total, 'page_size': PAGE_SIZE,
                     'has_more': start + PAGE_SIZE < total, 'folders': list(unread['folders']), 'unread': unread,

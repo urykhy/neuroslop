@@ -52,6 +52,7 @@ search_folders:
 ui:
   mail_layout: side_by_side  # or stacked (list above the reader)
   compact_list: false  # true uses tighter message row spacing
+  threaded: false  # true groups messages linked by reply headers
   mail_list_percent: 54
   mail_list_height_percent: 45
   sort_column: date  # star, subject, from, or date

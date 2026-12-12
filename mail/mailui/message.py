@@ -77,6 +77,19 @@ def header_text(raw):
     return decoded.encode('utf-8', errors='surrogateescape').decode('utf-8', errors='replace')
 
 
+def thread_ids(raw):
+    """Use reply headers, not subjects, to link retained messages."""
+    boundary = re.search(rb'\r?\n\r?\n|\r\r', raw)
+    headers = BytesHeaderParser(policy=policy.compat32).parsebytes(raw[:boundary.start()] if boundary else raw)
+    tokens = []
+    for field in ('Message-ID', 'References', 'In-Reply-To'):
+        values = ' '.join(map(str, headers.get_all(field, [])))
+        ids = re.findall(r'<([^<>\s@]{1,255}@[^<>\s@]{1,255})>', values)
+        if ids:
+            tokens.extend(ids[:1] if field == 'Message-ID' else [ids[0], *ids[-63:]])
+    return list(dict.fromkeys(tokens))
+
+
 def parse(raw):
     mail = BytesParser(policy=policy.default).parsebytes(raw)
     html = MailHTML()
