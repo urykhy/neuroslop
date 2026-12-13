@@ -220,6 +220,8 @@ class API:
             if type(mid) is not int:
                 raise ValueError('Message ID is required')
             result = self.store.change(mid, data)
+            if action == 'read' and self.settings.update_read_status:
+                self.workers.sync_soon()
             if action in ('star', 'read'):
                 ACTION_LOG.info('Message action=%s id=%d value=%s', action, mid, data['value'])
             elif action == 'labels':

@@ -46,6 +46,9 @@ class Settings:
             self.label_colors = {}
         self.poll = self._int(self.imap, 'poll_seconds', 60, 1)
         self.sync_limit = self._int(self.imap, 'sync_limit', 100, 1)
+        self.update_read_status = self.imap.get('update_read_status', False)
+        if type(self.update_read_status) is not bool:
+            raise ValueError('imap.update_read_status must be a YAML boolean')
         self.imap_log_level = self._log_level(self.imap.get('log_level', 'WARNING'), 'imap.log_level')
         log = self._mapping(data.get('logging', {}), 'logging')
         self.log_level = self._log_level(log.get('level', 'INFO'), 'logging.level')

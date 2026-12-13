@@ -1031,6 +1031,10 @@ class ServicesTests(Fixture):
         workers = Workers(self.settings, self.store)
         workers.poll_once()
         self.assertEqual(self.subjects(), ['two', 'one'])
+        mid = self.id('one')
+        self.store.change(mid, {'action': 'read', 'value': True})
+        self.assertTrue(self.store.list()[1]['is_read'])
+        self.assertEqual(self.store.pending_imap_reads('INBOX'), [])
         workers.poll_once()
         self.assertEqual(self.subjects(), ['two', 'one'])
         context = imap.call_args.kwargs['ssl_context']
@@ -1040,6 +1044,86 @@ class ServicesTests(Fixture):
         self.assertEqual(connection.fetch.call_args_list[0].args, ([199, 200], ['UID']))
         self.assertEqual(connection.fetch.call_args_list[1].args, ([203, 204], ['INTERNALDATE', 'BODY.PEEK[]']))
         self.assertEqual({c[0] for c in connection.method_calls}, {'login', 'select_folder', 'fetch'})
+
+    def test_imap_read_status_requires_boolean_opt_in(self):
+        self.assertFalse(self.settings.update_read_status)
+        config = yaml.safe_load(self.config.read_text())
+        config['imap']['update_read_status'] = True
+        self.config.write_text(yaml.safe_dump(config))
+        self.assertTrue(Settings(self.config).update_read_status)
+        config['imap']['update_read_status'] = 'true'
+        self.config.write_text(yaml.safe_dump(config))
+        with self.assertRaisesRegex(ValueError, 'imap.update_read_status'):
+            Settings(self.config)
+
+    @patch('mailui.services.IMAPClient')
+    def test_imap_pushes_read_and_unread_for_known_copies(self, imap):
+        self.settings.update_read_status = True
+        self.ingest('INBOX', 10, 'shared', 10)
+        self.ingest('Archive', 20, 'shared', 10)
+        mid = self.id('shared')
+        connection = imap.return_value.__enter__.return_value
+        connection.select_folder.return_value = {b'EXISTS': 1, b'UIDVALIDITY': 1}
+        connection.fetch.side_effect = [{1: {b'UID': uid}} for uid in (10, 20, 10, 20, 10, 20)]
+        workers = Workers(self.settings, self.store)
+
+        self.store.change(mid, {'action': 'read', 'value': True})
+        self.assertTrue(workers.run_sync())
+        self.assertEqual([c.args for c in connection.add_flags.call_args_list], [([10], [b'\\Seen']), ([20], [b'\\Seen'])])
+        self.assertTrue(all(c.kwargs == {'silent': True} for c in connection.add_flags.call_args_list))
+        self.assertEqual([c.kwargs['readonly'] for c in connection.select_folder.call_args_list], [True, False, True, False])
+        connection.remove_flags.assert_not_called()
+
+        self.store.change(mid, {'action': 'read', 'value': False})
+        self.assertTrue(workers.run_sync())
+        self.assertEqual([c.args for c in connection.remove_flags.call_args_list], [([10], [b'\\Seen']), ([20], [b'\\Seen'])])
+        self.assertTrue(workers.run_sync())
+        self.assertEqual(connection.add_flags.call_count, 2)
+        self.assertEqual(connection.remove_flags.call_count, 2)
+
+    @patch('mailui.services.IMAPClient')
+    def test_imap_retries_failed_reads_and_drops_stale_uids(self, imap):
+        self.settings.update_read_status = True
+        self.settings.folders = ['INBOX']
+        self.ingest('INBOX', 10, 'original', 10)
+        self.store.change(self.id('original'), {'action': 'read', 'value': True})
+        connection = imap.return_value.__enter__.return_value
+        connection.select_folder.return_value = {b'EXISTS': 1, b'UIDVALIDITY': 1}
+        connection.fetch.return_value = {1: {b'UID': 10}}
+        connection.add_flags.side_effect = OSError('temporary error')
+        with self.assertLogs('mailui.imap', level='WARNING'):
+            self.assertFalse(Workers(self.settings, self.store).run_sync())
+
+        store = Store(self.settings)
+        self.assertEqual(store.pending_imap_reads('INBOX'), [(1, 10, 1)])
+        connection.add_flags.side_effect = None
+        workers = Workers(self.settings, store)
+        self.assertTrue(workers.run_sync())
+        self.assertEqual(connection.add_flags.call_count, 2)
+
+        store.change(self.id('original'), {'action': 'read', 'value': False})
+        connection.select_folder.return_value = {b'EXISTS': 1, b'UIDVALIDITY': 2}
+        connection.fetch.side_effect = [
+            {1: {b'UID': 10}},
+            {10: {b'BODY[]': mail('replacement'), b'INTERNALDATE': datetime(2026, 1, 1, tzinfo=UTC)}},
+        ]
+        self.assertTrue(workers.run_sync())
+        connection.remove_flags.assert_not_called()
+        self.assertEqual(store.pending_imap_reads('INBOX'), [])
+
+    def test_imap_relinks_legacy_seen_uids_without_reimporting(self):
+        self.ingest('INBOX', 10, 'original', 10)
+        mid = self.id('original')
+        with self.store.transaction(write=True) as db:
+            db.execute('DROP TABLE imap_messages')
+        self.settings.update_read_status = True
+        self.store = Store(self.settings)
+        self.assertEqual(self.store.missing('INBOX', 1, [10]), [10])
+        self.ingest('INBOX', 10, 'original', 20)
+        self.assertEqual(self.store.list()[0]['date'], 10)
+        self.assertEqual(self.store.missing('INBOX', 1, [10]), [])
+        self.store.change(mid, {'action': 'read', 'value': True})
+        self.assertEqual(self.store.pending_imap_reads('INBOX'), [(1, 10, 1)])
 
     @patch('mailui.services.smtplib.SMTP')
     def test_send_and_forward_attachments(self, smtp):
@@ -1240,6 +1324,11 @@ class HTTPTests(Fixture):
         self.assertEqual(api('data?view=starred')['unread']['all'], 2)
         self.assertFalse(data['has_more'])
         self.assertFalse(data['sync_busy'])
+        self.assertEqual(api('change', {'action': 'read', 'id': mid, 'value': True}), {})
+        self.assertFalse(api('data')['sync_busy'])
+        self.settings.update_read_status = True
+        self.assertEqual(api('change', {'action': 'read', 'id': mid, 'value': False}), {})
+        self.assertTrue(api('data')['sync_busy'])
         self.assertEqual(api('change', {'action': 'sync-now'}), {'queued': True})
         self.assertTrue(api('data')['sync_busy'])
         self.assertEqual(api('data?offset=100')['total_messages'], 2)

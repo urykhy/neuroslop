@@ -23,6 +23,8 @@ INSERT_RUSSIAN = f'INSERT INTO mail_index_ru(rowid, {INDEX_COLUMNS}) VALUES (?,?
 class Store:
     def __init__(self, settings):
         self.settings = settings
+        imap = settings.imap
+        self.imap_account = json.dumps([imap['host'].lower(), imap['port'], imap['username']])
         self.path = Path(settings.database)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -47,6 +49,13 @@ class Store:
                 folder TEXT NOT NULL, validity INTEGER NOT NULL, uid INTEGER NOT NULL,
                 PRIMARY KEY (folder, validity, uid)
               );
+              CREATE TABLE IF NOT EXISTS imap_messages (
+                account TEXT NOT NULL, folder TEXT NOT NULL, validity INTEGER NOT NULL, uid INTEGER NOT NULL,
+                message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, pending_read INTEGER,
+                PRIMARY KEY (account, folder, validity, uid)
+              );
+              CREATE INDEX IF NOT EXISTS imap_by_message ON imap_messages (message_id);
+              CREATE INDEX IF NOT EXISTS imap_pending ON imap_messages (account, folder) WHERE pending_read IS NOT NULL;
               CREATE TABLE IF NOT EXISTS pruned (
                 digest TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (digest, folder)
               );
@@ -158,7 +167,12 @@ class Store:
 
     def missing(self, folder, validity, uids):
         with self.transaction() as db:
-            seen = {r[0] for r in db.execute('SELECT uid FROM seen WHERE folder=? AND validity=?', (folder, validity))}
+            if self.settings.update_read_status:
+                # Re-fetch legacy UIDs in the poll window to link their payloads to local messages.
+                seen = {r[0] for r in db.execute('SELECT uid FROM imap_messages WHERE account=? AND folder=? AND validity=?',
+                                                 (self.imap_account, folder, validity))}
+            else:
+                seen = {r[0] for r in db.execute('SELECT uid FROM seen WHERE folder=? AND validity=?', (folder, validity))}
         return [uid for uid in uids if uid not in seen]
 
     def ingest(self, folder, validity, batch):
@@ -166,18 +180,34 @@ class Store:
             return
         with self.transaction(write=True) as db:
             for uid, raw, arrival in batch:
-                if not db.execute('INSERT OR IGNORE INTO seen VALUES (?,?,?)', (folder, validity, uid)).rowcount:
-                    continue
+                new_uid = db.execute('INSERT OR IGNORE INTO seen VALUES (?,?,?)', (folder, validity, uid)).rowcount
                 digest = fingerprint(raw)
-                if db.execute('SELECT 1 FROM discarded WHERE digest=? UNION ALL SELECT 1 FROM pruned WHERE digest=? AND folder=?',
-                              (digest, digest, folder)).fetchone():
-                    continue
                 existing = db.execute('SELECT id, trashed_at FROM messages WHERE digest=?', (digest,)).fetchone()
-                if existing and existing['trashed_at'] is not None:
-                    continue
-                mid = existing['id'] if existing else self._insert(db, raw, digest)
-                db.execute("INSERT OR IGNORE INTO memberships VALUES (?, 'received', ?, ?)", (mid, folder, arrival))
+                mid = existing['id'] if existing else None
+                if new_uid and (not existing or existing['trashed_at'] is None) and not db.execute(
+                        'SELECT 1 FROM discarded WHERE digest=? UNION ALL SELECT 1 FROM pruned WHERE digest=? AND folder=?',
+                        (digest, digest, folder)).fetchone():
+                    mid = mid if existing else self._insert(db, raw, digest)
+                    db.execute("INSERT OR IGNORE INTO memberships VALUES (?, 'received', ?, ?)", (mid, folder, arrival))
+                elif not db.execute("SELECT 1 FROM memberships WHERE message_id=? AND kind='received' AND folder=?",
+                                    (mid, folder)).fetchone():
+                    mid = None
+                db.execute('''INSERT OR IGNORE INTO imap_messages (account, folder, validity, uid, message_id)
+                              VALUES (?,?,?,?,?)''', (self.imap_account, folder, validity, uid, mid))
             self._trim(db)
+
+    def pending_imap_reads(self, folder):
+        with self.transaction() as db:
+            return [tuple(row) for row in db.execute('''SELECT validity, uid, pending_read FROM imap_messages
+                WHERE account=? AND folder=? AND pending_read IS NOT NULL AND message_id IS NOT NULL''',
+                (self.imap_account, folder))]
+
+    def finish_imap_reads(self, folder, updates):
+        with self.transaction(write=True) as db:
+            # Keep any newer change that arrived while the IMAP request was in flight.
+            db.executemany('''UPDATE imap_messages SET pending_read=NULL
+                WHERE account=? AND folder=? AND validity=? AND uid=? AND pending_read=?''',
+                ((self.imap_account, folder, *update) for update in updates))
 
     def add_sent(self, raw, sent_at=None):
         with self.transaction(write=True) as db:
@@ -258,6 +288,11 @@ class Store:
                     raise ValueError('Expected a boolean state')
                 column = 'starred' if action == 'star' else 'is_read'
                 db.execute(f'UPDATE messages SET {column}=? WHERE id=?', (value, mid))
+                if action == 'read':
+                    pending = value if self.settings.update_read_status else None
+                    db.execute('''UPDATE imap_messages SET pending_read=?
+                                  WHERE account=? AND message_id=? AND pending_read IS NOT ?''',
+                               (pending, self.imap_account, mid, pending))
                 if action == 'star' and not value:
                     self._trim(db)
             elif action == 'labels':

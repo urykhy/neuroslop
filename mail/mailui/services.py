@@ -16,7 +16,7 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 import pytesseract
-from imapclient import IMAPClient
+from imapclient import IMAPClient, SEEN
 from imapclient.exceptions import LoginError
 from PIL import Image
 
@@ -175,12 +175,34 @@ class Workers:
                     break
                 try:
                     self._poll_folder(client, folder)
+                    if self.settings.update_read_status and not self.stop.is_set():
+                        self._push_imap_reads(client, folder)
                 except Exception as exc:
                     failure = exc if isinstance(exc, SyncFailure) else SyncFailure('folder processing', exc)
                     errors.append(f'{folder} ({failure.stage}: {type(failure.cause).__name__})')
                     log_sync_failure(f'Folder {folder!r}', failure)
         self.status = {'sync_error': 'Could not sync: ' + ', '.join(errors)} if errors else {'synced_at': time.time()}
         IMAP_LOG.info('IMAP poll finished in %.2fs: folder_errors=%d', time.monotonic() - started, len(errors))
+
+    def _push_imap_reads(self, client, folder):
+        updates = sync_step('pending read-status lookup', self.store.pending_imap_reads, folder)
+        if not updates:
+            return
+        client.use_uid = True
+        selected = sync_step('writable folder selection', client.select_folder, folder, readonly=False)
+        validity = selected.get(b'UIDVALIDITY')
+        if type(validity) is not int or validity < 1:
+            raise SyncFailure('read-status UIDVALIDITY check', ValueError('Invalid UIDVALIDITY'))
+        stale = [update for update in updates if update[0] != validity]
+        if stale:
+            # UIDs can be reused after a UIDVALIDITY change. Never apply old writes to the new UIDs.
+            sync_step('stale read-status cleanup', self.store.finish_imap_reads, folder, stale)
+        for value, operation in ((True, client.add_flags), (False, client.remove_flags)):
+            matching = [update for update in updates if update[0] == validity and update[2] == value]
+            for start in range(0, len(matching), 100):
+                batch = matching[start:start+100]
+                sync_step('read-status update', operation, [uid for _, uid, _ in batch], [SEEN], silent=True)
+                sync_step('read-status acknowledgement', self.store.finish_imap_reads, folder, batch)
 
     def _poll_folder(self, client, folder):
         selected = sync_step('read-only folder selection', client.select_folder, folder, readonly=True)

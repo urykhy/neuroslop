@@ -23,6 +23,7 @@ imap:
   trusted_authserv_ids: []  # e.g. [mx.google.com] if Gmail receives your mail; see README.md
   poll_seconds: 60
   sync_limit: 100
+  update_read_status: false  # true pushes local read/unread changes to IMAP
   log_level: WARNING  # DEBUG shows sync steps and failure locations without IMAP wire traffic
 # To use the same Gmail OAuth account for sending, replace this entire smtp:
 # section with `smtp: {auth: gmail_oauth2}` (requires imap.auth: gmail_oauth2).
