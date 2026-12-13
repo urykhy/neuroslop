@@ -1,0 +1,78 @@
+refresh_seconds = 5
+
+[cpu]
+# Motherboard temp7 from the old Conky config; the hwmon index may change.
+# Leave empty to hide it, or use your chip name and temperature channel.
+temperature_sensor = "nct6793/temp7"
+
+[appearance]
+# Leave empty for the built-in gradient, or provide a path to custom artwork.
+background_image = ""
+# Strength of the gradient or artwork, from 0 (off) to 1 (unchanged).
+background_image_opacity = 1.0
+# Optional: set this to the same image used by Fluxbox's centered cover wallpaper
+# for pseudo-transparency without a compositor. Otherwise use a solid backdrop.
+wallpaper = ""
+background_color = "#14202d"
+sticky = true
+
+[storage]
+mounts = ["/", "/u01", "/u02", "/u03"]
+# Model names or globs to skip in Disk Temp and Utilization (e.g. "Intel SSD").
+exclude_models = []
+warn_below_gib = 10
+warn_below_percent = 5
+# Prefer hwmon, then try the existing hddtemp daemon on 127.0.0.1:7634.
+# Use "hwmon" to disable fallback or "smartctl" to switch to SMART.
+temperature_backend = "hddtemp"
+
+# [storage.warnings."/u01"]
+# gib = 50
+# percent = 3
+
+[network]
+vpn_patterns = ["ppp-*"]
+# Edit these named interface globs. Leave an empty [network.interfaces] to disable them.
+[network.interfaces]
+WiFi = "wl*"
+
+[sensors]
+hide_unavailable = true
+# Curated temperatures and fans. Add specific sensor IDs from --sensors as needed.
+# This list does not affect drive temperatures.
+include = ["coretemp/Package id *", "k10temp/Tctl", "zenpower/Tctl", "nct6793/fan2", "nct6793/fan1"]
+exclude = []  # Glob patterns matched against sensor IDs; see --sensors.
+[sensors.labels]
+"nct6793/fan1" = "CHA fan"
+"nct6793/fan2" = "CPU fan"
+
+[gpu]
+enabled = true
+show_fan = true
+show_temperature = true
+# Full scale for the GPU temperature bar (°C). Adjust for your card if needed.
+temperature_max_celsius = 94
+# Clock bars use the driver's maximum for each GPU unless graphics_max_mhz
+# or memory_max_mhz is set here (in MHz).
+
+[media]
+enabled = true
+
+[weather]
+enabled = true
+latitude = 55.7522
+longitude = 37.6156
+refresh_seconds = 1800
+
+[mail]
+enabled = false
+host = "localhost"
+port = 993
+# tls (usually port 993), starttls (usually port 143), or plain (loopback only, usually port 143)
+security = "tls"
+user = "ury"
+password_env = "DASHBOARD_IMAP_PASSWORD"
+mailbox = "INBOX"
+# Program and arguments to run on left-click when Unseen is greater than zero.
+# Example: click_command = ["thunderbird"]
+click_command = []

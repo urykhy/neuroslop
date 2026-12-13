@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+
+# Local overrides and legacy configs may contain credentials.
+/my.dashboard.toml
+/conkyrc
+/conky.lua
+/weather.py
