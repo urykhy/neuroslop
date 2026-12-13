@@ -1,0 +1,1 @@
+not (0 and p.skip) and (1 ? (p.pick ? length(p.name) : 0) : 0) > .5

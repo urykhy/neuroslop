@@ -1,0 +1,1 @@
+like(substr(p.name,0,9),"a!%\"%","!") and length("é\\") > 0

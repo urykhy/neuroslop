@@ -1,0 +1,2 @@
+option('fuzz', type : 'boolean', value : false, description : 'Build and test the Clang libFuzzer targets')
+option('benchmarks', type : 'feature', value : 'auto', description : 'Build the Google Benchmark executable')

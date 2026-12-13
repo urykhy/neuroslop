@@ -1,0 +1,1 @@
+year(current_datetime) == 2024 and datetimeDiff(p.end, p.start + 60) > 0
