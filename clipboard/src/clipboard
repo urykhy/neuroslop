@@ -1,0 +1,659 @@
+#!/usr/bin/python3
+"""An event-driven X11 clipboard manager for text and PNG images on Fluxbox."""
+
+import argparse
+import logging
+import os
+import signal
+import warnings
+from collections import deque
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+# A tray menu needs no OpenGL. Avoid loading Mesa's software renderer on Xorg.
+os.environ.setdefault('GDK_GL', 'disable')
+
+import gi
+
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+gi.require_version('GdkX11', '3.0')
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk
+from Xlib import X, XK, Xatom, display, error
+from Xlib.ext import xfixes
+from Xlib.protocol import event
+
+
+APP_NAME = 'clipboard'
+TITLE = 'Clipboard'
+ICON_NAME = 'clipboard-tray'
+LOG = logging.getLogger(APP_NAME)
+HISTORY_LIMIT = 10
+MAX_TEXT_BYTES = 1024 * 1024
+MAX_PNG_BYTES = 8 * 1024 * 1024
+HISTORY_BYTES = 12 * 1024 * 1024
+THUMBNAIL_PIXELS = 9_000_000
+THUMBNAIL_SIZE = (56, 32)
+CHUNK = 64 * 1024
+TRANSFER_MS = 3000
+TERMINALS = {
+    'alacritty', 'foot', 'kitty', 'gnome-terminal', 'gnome-terminal-server',
+    'konsole', 'lxterminal', 'mate-terminal', 'rxvt', 'rxvt-unicode',
+    'st', 'st-256color', 'terminator', 'tilix', 'urxvt', 'wezterm',
+    'xfce4-terminal', 'xterm', 'uxterm',
+}
+
+
+def xid(window):
+    return getattr(window, 'id', window)
+
+
+def ignore_xerror(_error, _request):
+    pass
+
+
+def png_size(data):
+    if len(data) < 33 or not data.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR'):
+        return None
+    width = int.from_bytes(data[16:20], 'big')
+    height = int.from_bytes(data[20:24], 'big')
+    if 0 < width < 2**31 and 0 < height < 2**31:
+        return width, height
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    data: bytes
+    dimensions: tuple[int, int] | None = None  # None denotes UTF-8 text.
+
+
+@dataclass
+class Incoming:
+    window: object
+    selection: int
+    owner: int
+    time: int
+    target: int
+    timeout: int = 0
+    data: bytearray | None = None
+    data_type: int = 0
+    max_bytes: int = MAX_TEXT_BYTES
+
+
+@dataclass
+class Outgoing:
+    window: object
+    prop: int
+    target: int
+    data: bytes
+    offset: int = 0
+    timeout: int = 0
+
+
+class SelectionSync:
+    def __init__(self):
+        self.dpy = display.Display()
+        if not self.dpy.has_extension('XFIXES'):
+            raise RuntimeError('the X server does not support XFixes')
+        self.dpy.xfixes_query_version()
+        self.root = self.dpy.screen().root
+        self.window = self.new_window()
+        names = ('CLIPBOARD', 'TARGETS', 'TIMESTAMP', 'INCR', 'UTF8_STRING', 'image/png',
+                 'text/plain;charset=utf-8', 'text/plain;charset=UTF-8', 'text/plain',
+                 '_XSELECTION_SYNC_DATA', '_XSELECTION_SYNC_INSTANCE')
+        (clipboard, self.targets, self.timestamp, self.incr, self.utf8, self.png,
+         mime_utf8, mime_upper, mime_plain, self.prop, lock) = map(self.dpy.intern_atom, names)
+        self.selections = (Xatom.PRIMARY, clipboard)
+        self.text = (self.utf8, mime_utf8, mime_upper, mime_plain, Xatom.STRING)
+        # Accept plain text alongside known browser-specific clipboard formats.
+        # The source retains its original formats; only plain text is mirrored.
+        # Other mixed offers (such as text plus file URLs) are still rejected.
+        metadata = ('MULTIPLE', 'SAVE_TARGETS', 'COMPOUND_TEXT', 'TEXT',
+                    'LENGTH', 'LIST_LENGTH', 'CHARACTER_POSITION', 'SPAN', 'DELETE',
+                    'HOSTNAME', 'IP_ADDRESS', 'USER', 'CLASS', 'NAME', 'CLIENT_WINDOW', 'OWNER_OS')
+        browser_formats = ('text/html', 'text/_moz_htmlcontext', 'text/_moz_htmlinfo',
+                           'org.webkitgtk.WebKit.custom-pasteboard-data')
+        self.allowed_text = {*self.text, self.targets, self.timestamp,
+                             *(self.dpy.intern_atom(name) for name in (*metadata, *browser_formats))}
+        # PNG can be mirrored without touching the source, which may also offer
+        # other image formats.
+        # Browsers can offer the source URL alongside copied image bytes. A URI
+        # list alone is not a file-copy marker (and is never fetched by us).
+        self.file_targets = {self.dpy.intern_atom(name) for name in (
+            'x-special/gnome-copied-files', 'x-special/mate-copied-files',
+            'application/x-kde-cutselection')}
+        self.history = deque()
+        self.owned = {}
+        self.outgoing = {}
+        self.incoming = None
+        self.ready = None
+        self.recovery = None
+        self.idle = 0
+        self.pending_publish = None
+
+        # Serialize just the singleton check; never grab the server for transfers.
+        mask = (xfixes.XFixesSetSelectionOwnerNotifyMask |
+                xfixes.XFixesSelectionWindowDestroyNotifyMask |
+                xfixes.XFixesSelectionClientCloseNotifyMask)
+        with self.grab_server():
+            if self.dpy.get_selection_owner(lock):
+                raise RuntimeError(f'{TITLE} is already running on this X display')
+            self.window.set_selection_owner(lock, X.CurrentTime)
+            for selection in self.selections:
+                self.dpy.xfixes_select_selection_input(self.window, selection, mask)
+        GLib.io_add_watch(self.dpy.fileno(), GLib.PRIORITY_DEFAULT,
+                          GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.on_io)
+        self.wake()
+
+    @contextmanager
+    def grab_server(self):
+        self.dpy.grab_server()
+        try:
+            yield
+        finally:
+            self.dpy.ungrab_server()
+            self.dpy.flush()
+
+    def new_window(self, mask=0):
+        return self.root.create_window(0, 0, 1, 1, 0, 0, X.InputOnly, X.CopyFromParent,
+                                       event_mask=mask)
+
+    def on_io(self, _fd, condition):
+        if condition & (GLib.IO_HUP | GLib.IO_ERR):
+            Gtk.main_quit()
+            return False
+        self.pump()
+        return True
+
+    def wake(self):
+        # Synchronous Xlib calls can read events into Xlib's own queue.
+        if not self.idle:
+            self.idle = GLib.idle_add(self.on_idle)
+
+    def on_idle(self):
+        self.idle = 0
+        self.pump()
+        return False
+
+    def flush_and_check(self):
+        # python-xlib's flush can also read socket data. If it did, GLib may
+        # never see the fd become readable for those already buffered events.
+        self.dpy.flush()
+        if self.dpy.pending_events():
+            self.wake()
+
+    def pump(self):
+        while self.dpy.pending_events():
+            e = self.dpy.next_event()
+            if isinstance(e, xfixes.SelectionNotify):
+                self.owner_changed(e)
+            elif e.type == X.SelectionNotify:
+                self.received(e)
+            elif e.type == X.SelectionRequest:
+                self.requested(e)
+            elif e.type == X.PropertyNotify:
+                self.property_changed(e)
+            elif e.type == X.DestroyNotify:
+                for key in list(self.outgoing):
+                    if key[0] == xid(e.window):
+                        self.finish_outgoing(key, destroyed=True)
+        if self.ready:
+            data, selection, owner, timestamp = self.ready
+            self.ready = None
+            # A different owner may have replaced the source during conversion.
+            actual = xid(self.dpy.get_selection_owner(selection))
+            if actual in (X.NONE, owner):
+                # Leave the source in place while it lives: taking PRIMARY away
+                # from some apps (including xterm) clears their visible highlight.
+                self.publish(data, timestamp, preserve=selection if actual == owner else None,
+                             collapse_expansion=True)
+                if data.dimensions:
+                    LOG.debug('Added PNG to history (%d × %d, %d bytes)',
+                              *data.dimensions, len(data.data))
+        self.flush_and_check()
+
+    def owner_changed(self, e):
+        owner = xid(e.owner)
+        if owner == xid(self.window):
+            return
+        if self.recovery and self.recovery[0] == e.selection:
+            _, data = self.recovery
+            self.recovery = None
+            if owner == X.NONE and xid(self.dpy.get_selection_owner(e.selection)) == X.NONE:
+                self.take(e.selection, data, e.timestamp)
+        if owner == X.NONE:
+            return
+        self.ready = None
+        self.stop_incoming()
+        # Use a fresh requestor window so late replies cannot satisfy a new copy.
+        win = self.new_window(X.PropertyChangeMask)
+        req = self.incoming = Incoming(win, e.selection, owner, e.timestamp, self.targets)
+        req.timeout = GLib.timeout_add(TRANSFER_MS, self.incoming_timeout)
+        win.convert_selection(req.selection, req.target, self.prop, req.time)
+
+    def incoming_timeout(self):
+        LOG.debug('Selection owner did not complete the transfer in %d ms', TRANSFER_MS)
+        self.incoming.timeout = 0
+        self.stop_incoming()
+        self.flush_and_check()
+        return False
+
+    def stop_incoming(self):
+        req, self.incoming = self.incoming, None
+        if req:
+            if req.timeout:
+                GLib.source_remove(req.timeout)
+            req.window.destroy()
+
+    def matches_target(self, req, data_type):
+        return data_type == self.png if req.target == self.png else data_type in self.text
+
+    def received(self, e):
+        req = self.incoming
+        if not req or xid(e.requestor) != xid(req.window) or e.target != req.target:
+            return
+        if e.property != self.prop:
+            LOG.debug('Selection owner declined the requested format')
+            self.stop_incoming()
+            return
+        limit = 256 if req.target == self.targets else req.max_bytes // 4
+        value = req.window.get_property(self.prop, X.AnyPropertyType, 0, limit, delete=True)
+        if not value or value.bytes_after:
+            LOG.debug('Selection data is missing or exceeds the size limit')
+            self.stop_incoming()
+        elif req.target == self.targets:
+            if value.property_type == Xatom.ATOM and value.format == 32:
+                targets = set(value.value)
+                target = None
+                if self.png in targets and not targets & self.file_targets:
+                    target = self.png
+                    req.max_bytes = MAX_PNG_BYTES
+                elif targets <= self.allowed_text:
+                    target = next((t for t in self.text if t in targets), None)
+                if target:
+                    req.target = target
+                    req.window.convert_selection(req.selection, target, self.prop, req.time)
+                    return
+                if LOG.isEnabledFor(logging.DEBUG):
+                    names = []
+                    for atom in sorted(targets):
+                        try:
+                            names.append(self.dpy.get_atom_name(atom))
+                        except error.XError:
+                            names.append(f'unknown atom {atom}')
+                    LOG.debug('No supported format among offered targets: %r', names)
+            self.stop_incoming()
+        elif value.property_type == self.incr and value.format == 32:
+            if len(value.value) == 1 and value.value[0] <= req.max_bytes:
+                req.data = bytearray()
+            else:
+                LOG.debug('Incremental selection exceeds the size limit or has an invalid header')
+                self.stop_incoming()
+        elif self.matches_target(req, value.property_type) and value.format == 8:
+            self.accept(value.value, value.property_type)
+        else:
+            self.stop_incoming()
+
+    def property_changed(self, e):
+        if self.pending_publish and e.state == X.PropertyNewValue:
+            data, stamp, callback = self.pending_publish
+            if xid(e.window) == xid(stamp) and e.atom == self.prop:
+                self.pending_publish = None
+                stamp.destroy()
+                self.stop_incoming()
+                self.ready = None
+                self.publish(data, e.time)
+                callback()
+                return
+        req = self.incoming
+        if (req and req.data is not None and xid(e.window) == xid(req.window)
+                and e.atom == self.prop and e.state == X.PropertyNewValue):
+            limit = (req.max_bytes - len(req.data) + 3) // 4
+            value = req.window.get_property(self.prop, X.AnyPropertyType, 0, limit, delete=True)
+            if (not value or value.bytes_after or value.format != 8
+                    or not self.matches_target(req, value.property_type)
+                    or req.data_type not in (0, value.property_type)
+                    or len(req.data) + len(value.value) > req.max_bytes):
+                LOG.debug('Incremental selection exceeds the size limit or changed format')
+                self.stop_incoming()
+            elif not value.value:
+                self.accept(bytes(req.data), value.property_type)
+            else:
+                req.data_type = value.property_type
+                req.data.extend(value.value)
+        elif e.state == X.PropertyDelete:
+            key = (xid(e.window), e.atom)
+            stream = self.outgoing.get(key)
+            if stream:
+                chunk = stream.data[stream.offset:stream.offset + CHUNK]
+                stream.window.change_property(stream.prop, stream.target, 8, chunk,
+                                              onerror=ignore_xerror)
+                stream.offset += len(chunk)
+                if not chunk:
+                    self.finish_outgoing(key)
+
+    def accept(self, data, data_type):
+        req = self.incoming
+        self.stop_incoming()
+        if data_type == self.png:
+            dimensions = png_size(data)
+            if dimensions:
+                self.ready = Item(data, dimensions), req.selection, req.owner, req.time
+            else:
+                LOG.debug('Image advertised as PNG did not have a valid PNG header')
+            return
+        if not data or b'\0' in data:
+            return
+        try:
+            if data_type == Xatom.STRING:
+                data = data.decode('latin-1').encode('utf-8')
+            else:
+                data.decode('utf-8')  # Validate, but keep only the compact bytes in history.
+        except UnicodeError:
+            return
+        if len(data) <= MAX_TEXT_BYTES:
+            self.ready = Item(data), req.selection, req.owner, req.time
+
+    def publish(self, item, timestamp, preserve=None, *, collapse_expansion=False):
+        # A longer selection can extend the previous highlight in either direction.
+        if collapse_expansion and item.dimensions is None and self.history:
+            previous = self.history[0]
+            if (previous.dimensions is None and len(previous.data) < len(item.data)
+                    and previous.data in item.data):
+                self.history.popleft()
+        # Reuse the exact bytes if the same item is already in history.
+        for older in self.history:
+            if older == item:
+                self.history.remove(older)
+                item = older
+                break
+        self.history.appendleft(item)
+        size = sum(len(entry.data) for entry in self.history)
+        while len(self.history) > HISTORY_LIMIT or size > HISTORY_BYTES:
+            size -= len(self.history.pop().data)
+        self.recovery = (preserve, item) if preserve is not None else None
+        for selection in self.selections:
+            if selection != preserve:
+                self.take(selection, item, timestamp)
+
+    def take(self, selection, data, timestamp):
+        self.owned[selection] = (data, timestamp)
+        self.window.set_selection_owner(selection, timestamp)
+
+    def choose(self, data, callback):
+        # Use a PropertyNotify to obtain a server timestamp, even for keyboard activation.
+        if self.pending_publish:
+            self.pending_publish[1].destroy()
+        stamp = self.new_window(X.PropertyChangeMask)
+        self.pending_publish = (data, stamp, callback)
+        stamp.change_property(self.prop, Xatom.INTEGER, 8, b'')
+        self.flush_and_check()
+
+    def requested(self, e):
+        prop = e.property or e.target
+        key = (xid(e.requestor), prop)
+        item, timestamp = self.owned.get(e.selection, (None, 0))
+        success = item is not None and key not in self.outgoing
+        formats = (self.png,) if item and item.dimensions else self.text
+        if success and e.target == self.targets:
+            e.requestor.change_property(prop, Xatom.ATOM, 32,
+                                       [self.targets, self.timestamp, *formats], onerror=ignore_xerror)
+        elif success and e.target == self.timestamp:
+            e.requestor.change_property(prop, Xatom.INTEGER, 32, [timestamp], onerror=ignore_xerror)
+        elif success and e.target in formats:
+            data = item.data
+            if e.target == Xatom.STRING:
+                data = data.decode('utf-8').encode('latin-1', errors='replace')
+            if len(data) <= CHUNK:
+                e.requestor.change_property(prop, e.target, 8, data, onerror=ignore_xerror)
+            elif len(self.outgoing) < 4:
+                e.requestor.change_attributes(event_mask=X.PropertyChangeMask | X.StructureNotifyMask,
+                                              onerror=ignore_xerror)
+                stream = self.outgoing[key] = Outgoing(e.requestor, prop, e.target, data)
+                stream.timeout = GLib.timeout_add(TRANSFER_MS, self.outgoing_timeout, key)
+                e.requestor.change_property(prop, self.incr, 32, [len(data)], onerror=ignore_xerror)
+            else:
+                success = False
+        else:
+            success = False
+        e.requestor.send_event(event.SelectionNotify(time=e.time, requestor=e.requestor,
+                                                     selection=e.selection, target=e.target,
+                                                     property=prop if success else X.NONE),
+                               onerror=ignore_xerror)
+
+    def outgoing_timeout(self, key):
+        self.outgoing[key].timeout = 0
+        self.finish_outgoing(key)
+        self.flush_and_check()
+        return False
+
+    def finish_outgoing(self, key, destroyed=False):
+        stream = self.outgoing.pop(key)
+        if stream.timeout:
+            GLib.source_remove(stream.timeout)
+        if not destroyed and not any(window == key[0] for window, _ in self.outgoing):
+            stream.window.change_attributes(event_mask=0, onerror=ignore_xerror)
+
+
+def preview(data):
+    text = ' '.join(data[:512].decode('utf-8', errors='ignore').split())
+    text = ''.join(c if c.isprintable() else '�' for c in text)
+    if not text:
+        return '(whitespace)'
+    return text if len(text) <= 64 and len(data) <= 512 else text[:63] + '…'
+
+
+class Tray:
+    def __init__(self, sync, terminals, custom_icon=None):
+        self.sync = sync
+        self.dpy = sync.dpy
+        self.terminals = terminals
+        theme = Gtk.IconTheme.get_default()
+        source_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        source_icons = os.path.join(source_root, 'data', 'icons')
+        if os.path.isdir(source_icons):
+            theme.prepend_search_path(source_icons)
+        self.icon_name = ICON_NAME if theme.has_icon(ICON_NAME) else 'edit-paste'
+        self.custom_icon = custom_icon
+        self.icon = (Gtk.StatusIcon.new_from_pixbuf(custom_icon) if custom_icon else
+                     Gtk.StatusIcon.new_from_icon_name(self.icon_name))
+        self.icon.set_title(TITLE)
+        self.icon.set_tooltip_text(TITLE)
+        self.icon.connect('activate', lambda _icon: self.open_menu(0, Gtk.get_current_event_time()))
+        self.icon.connect('popup-menu', lambda _icon, button, time: self.open_menu(button, time))
+        self.menu = None
+        self.paste_id = 0
+        self.about = None
+
+    def input_focus(self):
+        focus = self.dpy.get_input_focus().focus
+        return focus if hasattr(focus, 'get_wm_class') and xid(focus) != xid(self.sync.root) else None
+
+    def is_terminal(self, focus):
+        win = focus
+        try:
+            while win and xid(win) != xid(self.sync.root):
+                if self.terminals.intersection(name.casefold() for name in (win.get_wm_class() or ())):
+                    return True
+                win = win.query_tree().parent
+        except error.XError:
+            pass
+        return False
+
+    def open_menu(self, button, timestamp):
+        if self.menu is not None:
+            return
+        focus = self.input_focus()
+        terminal = self.is_terminal(focus)
+        self.sync.wake()
+        menu = self.menu = Gtk.Menu()
+        thumbnails = deque()
+        cancel = Gio.Cancellable.new()
+        menu.connect('destroy', lambda _menu: cancel.cancel())
+
+        def append(label, callback=None):
+            item = Gtk.MenuItem.new_with_label(label)
+            if callback:
+                item.connect('activate', callback)
+            else:
+                item.set_sensitive(False)
+            menu.append(item)
+
+        for i, entry in enumerate(self.sync.history):
+            marker = '●  ' if i == 0 else '    '
+            activate = lambda _item, entry=entry: self.activate(menu, entry, focus, terminal)
+            if entry.dimensions:
+                width, height = entry.dimensions
+                row = Gtk.MenuItem()
+                box = Gtk.Box(spacing=8)
+                image = Gtk.Image.new_from_icon_name('image-x-generic', Gtk.IconSize.MENU)
+                label = Gtk.Label(label=f'{marker}PNG · {width} × {height}', xalign=0)
+                box.pack_start(image, False, False, 0)
+                box.pack_start(label, True, True, 0)
+                row.add(box)
+                row.connect('activate', activate)
+                menu.append(row)
+                if width * height <= THUMBNAIL_PIXELS and max(width, height) <= 8192:
+                    image.set_size_request(*THUMBNAIL_SIZE)
+                    thumbnails.append((image, entry.data))
+            else:
+                append(marker + preview(entry.data), activate)
+        if not self.sync.history:
+            append('(No clipboard history)')
+        menu.append(Gtk.SeparatorMenuItem())
+        append('About', self.show_about)
+        append('Exit', lambda _item: Gtk.main_quit())
+        menu.connect('deactivate', lambda _menu: GLib.idle_add(self.destroy_menu, menu))
+        menu.show_all()
+        menu.popup(None, None, Gtk.StatusIcon.position_menu, self.icon, button, timestamp)
+        self.load_thumbnail(thumbnails, cancel)
+
+    def load_thumbnail(self, thumbnails, cancel):
+        if not thumbnails or cancel.is_cancelled():
+            thumbnails.clear()
+            return
+        image, data = thumbnails.popleft()
+        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
+
+        def loaded(_stream, result):
+            try:
+                pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(result)
+            except GLib.Error:
+                pixbuf = None  # Keep the generic icon for a damaged or cancelled PNG.
+            if pixbuf and not cancel.is_cancelled():
+                image.set_from_pixbuf(pixbuf)
+            self.load_thumbnail(thumbnails, cancel)
+
+        GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
+            stream, *THUMBNAIL_SIZE, True, cancel, loaded)
+
+    def destroy_menu(self, menu):
+        if self.menu is menu:
+            self.menu = None
+        menu.destroy()
+        return False
+
+    def activate(self, menu, data, focus, terminal):
+        menu.popdown()
+        if self.paste_id:
+            GLib.source_remove(self.paste_id)
+            self.paste_id = 0
+
+        def published():
+            if focus and self.dpy.has_extension('XTEST'):
+                self.paste_id = GLib.idle_add(self.paste, data, focus, terminal,
+                                              GLib.get_monotonic_time() + 180_000)
+
+        self.sync.choose(data, published)
+
+    def paste(self, data, focus, terminal, deadline):
+        self.paste_id = 0
+        # Never type into a different window, or combine with held shortcut modifiers.
+        actual = self.input_focus()
+        blocked = X.ShiftMask | X.ControlMask | X.Mod1Mask | X.Mod3Mask | X.Mod4Mask | X.Mod5Mask
+        try:
+            state = self.sync.root.query_pointer().mask
+            if xid(actual) == xid(focus) and not state & blocked:
+                if not all(xid(self.dpy.get_selection_owner(s)) == xid(self.sync.window)
+                           and self.sync.owned[s][0] == data for s in self.sync.selections):
+                    return False
+                keys = ('Shift_L', 'Insert') if terminal else ('Control_L', 'v')
+                mod, key = (self.dpy.keysym_to_keycode(XK.string_to_keysym(k)) for k in keys)
+                if mod and key:
+                    self.dpy.xtest_fake_input(X.KeyPress, mod)
+                    self.dpy.xtest_fake_input(X.KeyPress, key)
+                    self.dpy.xtest_fake_input(X.KeyRelease, key)
+                    self.dpy.xtest_fake_input(X.KeyRelease, mod)
+                    self.dpy.flush()
+                return False
+            if GLib.get_monotonic_time() < deadline:
+                self.paste_id = GLib.timeout_add(15, self.paste, data, focus, terminal, deadline)
+        finally:
+            self.sync.wake()
+        return False
+
+    def show_about(self, _item):
+        if self.about is None:
+            uses_bundled_icon = self.custom_icon is None and self.icon_name == ICON_NAME
+            comments = ('Syncs PRIMARY and CLIPBOARD on Xorg.\n'
+                        'Keeps up to 10 text and PNG items in memory.')
+            if uses_bundled_icon:
+                comments += '\n\nIcon: Clipboard Copy by Axialis Team (CC BY 2.5).'
+            self.about = Gtk.AboutDialog(program_name=TITLE, version='0.1.0',
+                                         comments=comments)
+            if self.custom_icon:
+                self.about.set_logo(self.custom_icon)
+            else:
+                self.about.set_logo_icon_name(self.icon_name)
+            if uses_bundled_icon:
+                self.about.add_credit_section('Bundled icon', [
+                    'Clipboard Copy, from Web Orange Buttons, by Axialis Team',
+                    'CC BY 2.5: https://creativecommons.org/licenses/by/2.5/',
+                ])
+            self.about.connect('response', lambda dialog, _response: dialog.hide())
+            self.about.connect('delete-event', lambda dialog, _event: dialog.hide() or True)
+        self.about.present()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog=APP_NAME, description='Sync X11 PRIMARY and CLIPBOARD in the system tray.')
+    parser.add_argument('--terminal-class', action='append', default=[], metavar='WM_CLASS',
+                        help='send Shift+Insert to this additional terminal class (repeatable)')
+    parser.add_argument('--debug', action='store_true', help='show transfer diagnostics, not clipboard data')
+    parser.add_argument('--icon', metavar='FILE', help='use a local image for the tray and About dialog')
+    args = parser.parse_args()
+    if args.debug:
+        logging.basicConfig(level=logging.DEBUG, format='%(name)s: %(message)s')
+    # GtkStatusIcon is deprecated but is GTK 3's native XEmbed tray API.
+    warnings.filterwarnings('ignore', r'Gtk\.(StatusIcon\.|Menu\.popup)', DeprecationWarning)
+    if not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
+        parser.exit(1, f'{APP_NAME}: an X11 GTK session is required\n')
+    custom_icon = None
+    try:
+        if args.icon:
+            custom_icon = GdkPixbuf.Pixbuf.new_from_file_at_scale(args.icon, 64, 64, True)
+        sync = SelectionSync()
+    except (error.DisplayError, GLib.Error, RuntimeError) as exc:
+        parser.exit(1, f'{APP_NAME}: {exc}\n')
+
+    def quit_app():
+        Gtk.main_quit()
+        return False
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, quit_app)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, quit_app)
+    tray = Tray(sync, TERMINALS | {name.casefold() for name in args.terminal_class}, custom_icon)
+    try:
+        Gtk.main()
+    finally:
+        tray.icon.set_visible(False)
+        try:
+            sync.dpy.close()
+        except (OSError, error.ConnectionClosedError):
+            pass
+
+
+if __name__ == '__main__':
+    main()
