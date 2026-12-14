@@ -169,55 +169,65 @@
         if (state.detail) state.detail.is_read = member.is_read;
       }
       threadMessages = messages;
-      if (messages.length === 1) {
-        const [member] = messages;
-        const state = threadState[member.id];
-        if (!state.visitedSingle) {
-          state.visitedSingle = true;
-          if (!member.is_read && view !== 'trash') {
-            await mutate('read', member.id, true);
-            return;
-          }
-        }
-      }
+      let readChanged = false;
       for (const member of messages) {
         if (detailGeneration !== version) break;
         const state = threadState[member.id];
-        if (state.open && (refresh || (!state.detail && !state.error))) await loadThreadMessage(member.id);
+        // Refreshing an already displayed message must preserve an explicit Mark unread.
+        if (state.open && (refresh || (!state.detail && !state.error))) {
+          if (await loadThreadMessage(member.id, !state.detail)) readChanged = true;
+        }
       }
+      if (readChanged) await load();
     } catch (problem) {
       if (selected === id && detailGeneration === version) error = problem.message;
     }
   }
 
-  async function loadThreadMessage(id) {
+  async function loadThreadMessage(id, markRead) {
     const state = threadState[id];
-    if (!state || state.loading) return;
+    if (!state || state.loading) return false;
     state.loading = true;
     state.error = '';
+    let readChanged = false;
     try {
       const message = await api(`data?id=${id}`);
+      if (threadState[id] !== state) return false;
+      if (markRead && state.open && !message.is_read && message.trashed_at === null) {
+        try {
+          await api('change', { action: 'read', id, value: true });
+          message.is_read = true;
+          readChanged = true;
+        } catch (problem) {
+          if (threadState[id] === state) error = problem.message;
+        }
+      }
       if (threadState[id] === state) state.detail = message;
     } catch (problem) {
       if (threadState[id] === state) state.error = problem.message;
     } finally {
       state.loading = false;
     }
+    return readChanged;
   }
 
-  function toggleThreadMessage(id) {
+  async function toggleThreadMessage(id) {
     const state = threadState[id];
     state.open = !state.open;
-    if (state.open) loadThreadMessage(id);
+    if (state.open && await loadThreadMessage(id, true)) await load();
   }
 
   async function setThreadExpansion(open) {
-    const members = threadMessages.map(({ id }) => [id, threadState[id]]);
+    const members = threadMessages.map(({ id }) => [id, threadState[id]]).filter(([, state]) => state.open !== open);
     for (const [, state] of members) state.open = open;
     if (!open) return;
+    let readChanged = false;
     for (const [id, state] of members) {
-      if (threadState[id] === state && state.open && !state.detail) await loadThreadMessage(id);
+      if (threadState[id] === state && state.open && !state.detail?.is_read) {
+        if (await loadThreadMessage(id, true)) readChanged = true;
+      }
     }
+    if (readChanged) await load();
   }
 
   onMount(() => {

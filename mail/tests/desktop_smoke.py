@@ -368,11 +368,15 @@ def main():
                 wait_for('document.querySelector(".list .subject")?.textContent', 'Conversation starter')
                 wait_for('document.querySelector(".list tbody tr .thread-count")?.textContent', '2')
                 wait_for('[...document.querySelectorAll(".list .subject")].some(b => b.textContent === "Conversation answer").toString()', 'false')
+                unread_after_open = store.sidebar_counts()['folders']['Extra'] - 1
                 window.run_js('document.querySelector(".list .subject").click(); "open thread"')
                 wait_for('[...document.querySelectorAll(".thread-summary")].map(b => b.getAttribute("aria-expanded")).join(",")', 'false,true')
                 wait_for('document.querySelector(".thread-content .email-plain")?.textContent.trim()', 'New reply body')
-                window.run_js('[...document.querySelectorAll(".thread-content .actions button")].find(b => b.textContent.trim() === "Mark read").click(); "read newest"')
                 wait_for('document.querySelector(".thread-message:last-child").classList.contains("has-unread").toString()', 'false')
+                wait_for('document.querySelector(".list tbody tr.chosen").classList.contains("unread").toString()', 'false')
+                wait_for('[...document.querySelectorAll("#sidebar-folders button")].find(b => b.textContent.includes("Extra"))'
+                         '.querySelector(".unread-count")?.textContent', str(unread_after_open))
+                assert next(message for message in store.thread_members(root_id) if message['subject'] == 'Conversation answer')['is_read']
                 window.run_js('document.querySelector(".thread-summary").click(); "expand old"')
                 wait_for('document.querySelector(".thread-content .email-plain")?.textContent.trim()', 'Earlier body')
                 window.run_js('document.querySelector(".thread-toggle").click(); "thread off"')
@@ -385,12 +389,19 @@ def main():
                 window.run_js('[...document.querySelectorAll(".thread-tools button")].find(b => b.ariaLabel === "Expand all messages").click(); "expand all"')
                 wait_for('[...document.querySelectorAll(".thread-content .email-plain")].map(p => p.textContent.trim()).join(",")', 'Earlier body,New reply body')
                 wait_for('document.querySelector(".thread-tools button:first-child").disabled.toString()', 'true')
+                window.run_js('[...document.querySelectorAll(".thread-message:first-of-type .actions button")]'
+                              '.find(b => b.textContent.trim() === "Mark unread").click(); "mark earlier unread"')
+                wait_for('document.querySelector(".thread-message:first-of-type.has-unread") ? "unread" : "read"', 'unread')
                 window.run_js('[...document.querySelectorAll(".thread-tools button")].find(b => b.ariaLabel === "Collapse all messages").click(); "collapse all"')
                 wait_for('[...document.querySelectorAll(".thread-summary")].map(b => b.getAttribute("aria-expanded")).join(",")', 'false,false')
                 wait_for('document.querySelector(".thread-tools button:last-child").disabled.toString()', 'true')
                 store.ingest('Extra', 1, [(103, b'Subject: Standalone message\n\nSingle body', 1020)])
                 wait_for('document.querySelector(".list .subject")?.textContent', 'Standalone message')
                 wait_for('[...document.querySelectorAll(".thread-summary")].map(b => b.getAttribute("aria-expanded")).join(",")', 'false,false')
+                assert not store.detail(root_id)['is_read']
+                window.run_js('document.querySelector(".thread-tools button:first-child").click(); "reopen all"')
+                wait_for('document.querySelector(".thread-message:first-of-type").classList.contains("has-unread").toString()', 'false')
+                assert store.detail(root_id)['is_read']
                 window.run_js('document.querySelector(".list .subject").click(); "open singleton"')
                 wait_for('document.querySelector(".reader:not(.thread-reader) .email-plain")?.textContent.trim()', 'Single body')
                 wait_for('document.querySelector(".thread-toggle")?.getAttribute("aria-pressed")', 'true')
