@@ -1,0 +1,11 @@
+{
+  "appId": "app.stillday.tasks",
+  "appName": "Stillday",
+  "webDir": ".dev/web",
+  "android": {
+    "allowMixedContent": false,
+    "adjustMarginsForEdgeToEdge": "disable",
+    "loggingBehavior": "none",
+    "webContentsDebuggingEnabled": false
+  }
+}

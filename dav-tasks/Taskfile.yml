@@ -1,0 +1,57 @@
+version: '3'
+
+vars:
+  SDK: '{{.ROOT_DIR}}/.dev/android-sdk'
+env:
+  npm_config_cache: '{{.ROOT_DIR}}/.dev/npm'
+  ANDROID_HOME: '{{.SDK}}'
+  ANDROID_USER_HOME: '{{.ROOT_DIR}}/.dev/android-user'
+  GRADLE_USER_HOME: '{{.ROOT_DIR}}/.dev/gradle'
+
+tasks:
+  default:
+    cmds: ["./task --list"]
+  setup:
+    desc: Install locked web and Capacitor dependencies
+    cmds:
+      - mkdir -p .dev/stillday-deps
+      - cp package.json package-lock.json .dev/stillday-deps/
+      - npm ci --prefix .dev/stillday-deps --no-audit --no-fund
+      - test -e node_modules || ln -s .dev/stillday-deps/node_modules node_modules
+  dev:
+    desc: Start the Svelte browser preview
+    cmds: [npm run dev -- --host 127.0.0.1]
+  test:
+    desc: Run task model tests
+    cmds: [node --test tests/*.test.js]
+  browser:setup:
+    desc: Install Playwright and Chromium under .dev
+    cmds:
+      - npm install --prefix .dev/browser --no-audit --no-fund playwright@1.66.0
+      - PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/browsers" .dev/browser/node_modules/.bin/playwright install chromium
+  test:browser:
+    desc: Run the desktop and mobile browser smoke tests
+    deps: [build]
+    cmds: [PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/browsers" node tests/browser.mjs]
+  build:
+    desc: Build web assets into .dev/web
+    cmds: [npm run build]
+  android:sync:
+    desc: Build and copy web assets into the Android project
+    deps: [build]
+    cmds: [npm exec -- cap sync android]
+  android:build:
+    desc: Build the Android debug APK
+    deps: [android:sync]
+    dir: android
+    cmds:
+      - |
+        if [ -x ../.dev/gradle-8.11.1/bin/gradle ]; then
+          ../.dev/gradle-8.11.1/bin/gradle --project-cache-dir "$GRADLE_USER_HOME/stillday-project" assembleDebug
+        else
+          ./gradlew --project-cache-dir "$GRADLE_USER_HOME/stillday-project" assembleDebug
+        fi
+  android:install:
+    desc: Install the built APK on a connected Android device
+    deps: [android:build]
+    cmds: ['"{{.SDK}}/platform-tools/adb" install -r android/app/build/outputs/apk/debug/app-debug.apk']

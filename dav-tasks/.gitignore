@@ -1,0 +1,9 @@
+/.dev/
+/node_modules
+/dist/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/src/main/assets/public/
+/android/app/src/main/assets/capacitor*.json
+/android/local.properties
