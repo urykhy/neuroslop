@@ -1,0 +1,6 @@
+{
+  "appId": "app.pressurelog.mobile",
+  "appName": "Pressure Log",
+  "webDir": ".dev/pressure-web",
+  "android": { "allowMixedContent": false, "webContentsDebuggingEnabled": false, "loggingBehavior": "none", "adjustMarginsForEdgeToEdge": "disable" }
+}

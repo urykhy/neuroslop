@@ -1,0 +1,53 @@
+version: '3'
+
+env:
+  npm_config_cache: '{{.ROOT_DIR}}/.dev/npm'
+  ANDROID_HOME: '{{.ROOT_DIR}}/.dev/android-sdk'
+  ANDROID_USER_HOME: '{{.ROOT_DIR}}/.dev/android-user'
+  GRADLE_USER_HOME: '{{.ROOT_DIR}}/.dev/gradle'
+
+tasks:
+  setup:
+    desc: Install locked dependencies under .dev
+    cmds:
+      - mkdir -p .dev/pressure-deps
+      - cp package.json package-lock.json .dev/pressure-deps/
+      - npm ci --prefix .dev/pressure-deps --no-audit --no-fund
+      - test -e node_modules || ln -s .dev/pressure-deps/node_modules node_modules
+  dev:
+    desc: Run the browser preview locally
+    cmds: [npm run dev -- --host 127.0.0.1]
+  test:
+    desc: Run model and import tests
+    cmds: [npm test]
+  browser:setup:
+    desc: Install browser test tools under .dev
+    cmds:
+      - npm install --prefix .dev/browser --no-audit --no-fund playwright@1.66.0
+      - PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/browsers" .dev/browser/node_modules/.bin/playwright install chromium
+  test:browser:
+    desc: Desktop and mobile browser smoke tests
+    deps: [build]
+    cmds: [PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/browsers" node tests/browser.mjs]
+  build:
+    desc: Build web assets
+    cmds: [npm run build]
+  android:sync:
+    desc: Build and copy web assets to Android
+    deps: [build]
+    cmds: [npm exec -- cap sync android]
+  android:build:
+    desc: Build an Android debug APK
+    deps: [android:sync]
+    dir: android
+    cmds:
+      - |
+        if [ -x ../.dev/gradle-8.11.1/bin/gradle ]; then
+          ../.dev/gradle-8.11.1/bin/gradle --project-cache-dir "$GRADLE_USER_HOME/pressure-project" assembleDebug
+        else
+          ./gradlew --project-cache-dir "$GRADLE_USER_HOME/pressure-project" assembleDebug
+        fi
+  android:install:
+    desc: Install the debug APK on a connected device
+    deps: [android:build]
+    cmds: ['"$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/debug/app-debug.apk']

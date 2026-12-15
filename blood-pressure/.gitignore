@@ -1,0 +1,10 @@
+/.dev/
+/node_modules
+/*.xls
+/*.xlsx
+/*.csv
+/android/.gradle/
+/android/**/build/
+/android/app/src/main/assets/public/
+/android/app/src/main/assets/capacitor*.json
+/android/local.properties
