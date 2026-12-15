@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Чеклист</string>
+    <string name="camera_error">Не удалось снять или сохранить фото чека</string>
+</resources>

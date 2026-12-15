@@ -1,0 +1,70 @@
+version: '3'
+
+env:
+  UV_CACHE_DIR: '{{.UV_CACHE_DIR | default (printf "%s/.dev/uv" .ROOT_DIR)}}'
+  UV_PROJECT_ENVIRONMENT: '{{.UV_PROJECT_ENVIRONMENT | default (printf "%s/.dev/venv" .ROOT_DIR)}}'
+  ANDROID_HOME: '{{.ANDROID_HOME | default (printf "%s/.dev/android-sdk" .ROOT_DIR)}}'
+  ANDROID_USER_HOME: '{{.ANDROID_USER_HOME | default (printf "%s/.dev/android-user" .ROOT_DIR)}}'
+  GRADLE_USER_HOME: '{{.GRADLE_USER_HOME | default (printf "%s/.dev/gradle" .ROOT_DIR)}}'
+
+tasks:
+  default:
+    cmds:
+      - if [ -x ./task ]; then ./task --list; else task --list; fi
+
+  deps:ui:
+    internal: true
+    status:
+      - cmp -s package.json .dev/frontend/package.json
+      - cmp -s package-lock.json .dev/frontend/package-lock.json
+      - test -x .dev/frontend/node_modules/.bin/vite
+      - test -x node_modules/.bin/vite
+    cmds:
+      - mkdir -p .dev/frontend
+      - cp package.json package-lock.json .dev/frontend/
+      - npm --prefix .dev/frontend --cache "$PWD/.dev/npm" ci
+      - if [ ! -e node_modules ] && [ ! -L node_modules ]; then ln -s .dev/frontend/node_modules node_modules; fi
+
+  build:ui:
+    desc: Build the shared Svelte UI into dist/
+    deps: ['deps:ui']
+    cmds:
+      - npm run build
+
+  build:android:
+    desc: Build the UI and assemble the Android debug APK
+    deps: ['build:ui']
+    cmds:
+      - |
+        mkdir -p .dev/tmp
+        if [ -x .dev/gradle-8.11.1/bin/gradle ]; then
+          gradle_bin="$PWD/.dev/gradle-8.11.1/bin/gradle"
+        else
+          gradle_bin=$(command -v gradle) || { echo 'Install Gradle 8.11.1 under .dev/ or on PATH (see README.md).'; exit 1; }
+        fi
+        "$gradle_bin" -Djava.io.tmpdir="$PWD/.dev/tmp" -p android --console=plain assembleDebug {{.CLI_ARGS}}
+
+  install:android:
+    desc: Install or update the built debug APK on a connected Android device
+    preconditions:
+      - sh: test -f android/app/build/outputs/apk/debug/app-debug.apk
+        msg: 'Build the APK first: ./task build:android'
+    cmds:
+      - |
+        adb_bin="$ANDROID_HOME/platform-tools/adb"
+        if [ ! -x "$adb_bin" ]; then
+          adb_bin=$(command -v adb) || { echo 'Install Android SDK platform-tools (see README.md).'; exit 1; }
+        fi
+        "$adb_bin" install -r android/app/build/outputs/apk/debug/app-debug.apk
+
+  test:
+    desc: Run the Python and frontend unit tests
+    cmds:
+      - uv run --locked python -m unittest discover -s tests
+      - node --test tests/*.test.js
+
+  run:
+    desc: Build the UI and run the Debian server (pass flags after --)
+    deps: ['build:ui']
+    cmds:
+      - uv run --locked python ledger.py {{.CLI_ARGS}}

@@ -1,0 +1,29 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'lan.receipts.ledger'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'lan.receipts.ledger'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDir rootProject.file('../dist')
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.work:work-runtime:2.10.1'
+}
+
+tasks.named('preBuild').configure {
+    doFirst {
+        if (!rootProject.file('../dist/index.html').isFile()) throw new GradleException('Build the Svelte UI first: npm run build')
+    }
+}

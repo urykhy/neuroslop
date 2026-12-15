@@ -1,0 +1,12 @@
+.dev/
+.venv/
+data/
+node_modules
+dist/
+__pycache__/
+.gradle/
+.task/
+/task
+build/
+local.properties
+resume
