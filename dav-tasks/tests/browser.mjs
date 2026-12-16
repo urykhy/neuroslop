@@ -254,7 +254,7 @@ try {
       async nativePromise(plugin, method, params) {
         if (plugin === 'DavTasks') {
           if (method === 'providers') return { providers: [{ id: 'tasks', name: 'Tasks.org', granted: true }] };
-          if (method === 'load') return { lists: [{ id: '1', name: 'Sandbox', writable: true }], tasks };
+          if (method === 'load') return { lists: [{ id: '1', name: 'Sandbox calendar with a long display name', writable: true }], tasks };
           if (method === 'add') {
             tasks.push({ ...params, id: String(tasks.length + 1), completed: false });
             return { id: tasks.at(-1).id };
@@ -303,6 +303,19 @@ try {
   await phone.getByRole('button', { name: 'Add', exact: true }).click();
   const details = phone.getByRole('dialog', { name: 'Task details' });
   await details.waitFor();
+  await phone.setViewportSize({ width: 320, height: 844 });
+  const metadata = details.locator('.details-meta');
+  await metadata.getByRole('button', { name: 'Priority', exact: true }).getByText('Priority', { exact: true }).waitFor();
+  const { oneRow, fits } = await metadata.evaluate(el => {
+    const bounds = [...el.querySelectorAll(':scope > button')].map(button => button.getBoundingClientRect());
+    return {
+      oneRow: Math.max(...bounds.map(box => box.top)) < Math.min(...bounds.map(box => box.bottom)),
+      fits: el.scrollWidth <= el.clientWidth,
+    };
+  });
+  assert.equal(oneRow, true);
+  assert.equal(fits, true);
+  await phone.setViewportSize({ width: 390, height: 844 });
   assert.equal(await phone.evaluate(() => window.taskSnapshot().length), 0);
   await details.getByLabel('Notes', { exact: true }).fill('Existing notes');
   await details.getByRole('button', { name: 'Dictate notes' }).click();

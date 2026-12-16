@@ -26,3 +26,4 @@ html:has(dialog[open]){overflow:hidden;overscroll-behavior:none;scrollbar-gutter
 .steps li.step-has-error>span,.steps li.step-has-error>.picker-trigger{color:#962f21}
 .picker-trigger>.list-dot+.picker-value{margin-inline-end:auto}.picker-list-label{display:flex;align-items:center;gap:4px;min-width:0}
 .nav-group{margin-top:16px}.nav-group>summary.eyebrow{cursor:pointer;min-height:36px;margin-bottom:0;padding:11px 12px;border-radius:8px}.nav-group>summary:hover{background:#e8ede4}
+.details-meta.new-task-meta{flex-wrap:nowrap}.new-task-meta>.picker-trigger:not(:first-child){flex-shrink:0}

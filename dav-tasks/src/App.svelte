@@ -572,11 +572,11 @@
     <form class="editor" onsubmit={save}>
       <div class="editor-body">
         <div class="editor-title-field"><TitleInput label="Title" placeholder="Task title" {facets} bind:value={draft.title} required readonly={!writable} hideFacets={editing.completed} /></div>
-        <div class="details-meta">
+        <div class="details-meta" class:new-task-meta={!editing.id}>
           <Picker label="Task list" value={draft.listId} displayValue={selectedList ? `List: ${selectedList.name}` : 'List unavailable'} color={selectedList?.color}
             options={listOptions(editorLists)} compact disabled={busy || !editorLists.some(l => l.id !== draft.listId)} onchange={id => draft.listId = id} />
           <Picker label="Due date" value={draft.due} {today} compact disabled={editing.dueLocked || !writable} onchange={date => draft.due = date} />
-          <Picker label="Priority" value={priorityBand(draft.priority)} displayValue={draft.priority ? `(${priorityLabel(draft.priority)})` : 'No priority'} options={priorities} compact disabled={!writable}
+          <Picker label="Priority" value={priorityBand(draft.priority)} displayValue={draft.priority ? `(${priorityLabel(draft.priority)})` : editing.id ? 'No priority' : 'Priority'} options={priorities} compact disabled={!writable}
             onchange={priority => draft.priority = priorityValue(editing.priority, priority)} />
         </div>
         {#if editing.dueLocked}<p class="intro">This date has a time, start date, duration, or recurrence. Edit it in the original task app to preserve those details.</p>{/if}
