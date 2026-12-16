@@ -1,0 +1,11 @@
+{
+  "name": "zim-offline-plugins",
+  "private": true,
+  "workspaces": ["plugins/*"],
+  "scripts": {
+    "build": "npm run build:excalidraw",
+    "build:excalidraw": "npm run build --workspace @zim-plugins/excalidraw",
+    "build:mermaid": "npm run build --workspace @zim-plugins/mermaid",
+    "build:all": "npm run build --workspaces"
+  }
+}

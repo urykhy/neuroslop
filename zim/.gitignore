@@ -1,0 +1,3 @@
+node_modules/
+/plugins/*/*_zim/web/
+__pycache__/

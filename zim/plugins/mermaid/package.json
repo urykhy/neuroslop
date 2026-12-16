@@ -1,0 +1,8 @@
+{
+  "name": "@zim-plugins/mermaid",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "vite build" },
+  "dependencies": { "mermaid": "11.17.2" },
+  "devDependencies": { "vite": "6.4.6" }
+}
