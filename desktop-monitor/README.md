@@ -127,11 +127,12 @@ the config. Restart to reload.
   entries. No shell is used. Leave `click_command = []` to disable the action.
 - **Weather:** [Open-Meteo](https://open-meteo.com/) requires no key for personal
   non-commercial use. Enter latitude and longitude; the display uses the
-  forecast's local timezone and Celsius. The current row shows temperature,
-  feels-like temperature, and recent precipitation (mm), in that order. White
-  outline icons show the weather conditions, including a snowflake for snow.
-  Today and Tomorrow also show their
-  feels-like ranges and forecast precipitation totals (mm). Hover over the
+  forecast's local timezone and Celsius. **Now** and **Today** share a compact
+  table, with the temperature and parenthesized feels-like temperature on one
+  line and rain/snow (mm) on its own row. **Now** shows recent precipitation; **Today** shows
+  temperature ranges and the forecast precipitation total. White outline icons
+  show the weather conditions, including a snowflake for snow. Tomorrow appears
+  only in the popup. Hover over the
   Weather block for a table of conditions, temperatures, and precipitation in mm. Its
   popup uses the same gradient as the panel, with transparency on composited
   desktops or the matching wallpaper crop when `appearance.wallpaper` is set.

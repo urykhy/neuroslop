@@ -313,13 +313,11 @@ class IntegrationsTests(unittest.TestCase):
                 return io.BytesIO(json.dumps(sample).encode())
             start = datetime(2025, 8, 1, 12, tzinfo=timezone.utc).timestamp()
             lines = Weather(cfg, cache, weather_response, clock=lambda: start).fetch()['Weather']
-            self.assertEqual([row.text for row in lines],
-                             ['8°C / 5°C / 0.3 mm', 'Today: 5…9°C', 'Tomorrow: 6…10°C'])
-            self.assertEqual(lines[0].details, ('Now', 'Mostly clear', '8°C', '5°C', '0.3 mm'))
-            self.assertEqual(lines[1].secondary, '0…7°C / 0.0 mm')
-            self.assertEqual(lines[2].secondary, '2…8°C / 3.2 mm')
-            self.assertEqual(lines[1].details[-2:], ('0…7°C', '0.0 mm'))
-            self.assertEqual(lines[2].details[-2:], ('2…8°C', '3.2 mm'))
+            self.assertEqual([row.details for row in lines], [
+                ('Now', 'Mostly clear', '8°C', '5°C', '0.3 mm'),
+                ('Today', 'Partly cloudy', '5…9°C', '0…7°C', '0.0 mm'),
+                ('Tomorrow', 'Rain', '6…10°C', '2…8°C', '3.2 mm'),
+            ])
             self.assertEqual([row.icon for row in lines], ['weather-few-clouds-night-symbolic',
                              'weather-few-clouds-symbolic', 'weather-showers-symbolic'])
             with patch('integrations.urlopen', side_effect=TimeoutError) as offline:
@@ -329,10 +327,9 @@ class IntegrationsTests(unittest.TestCase):
                 offline.assert_called_once()
                 self.assertEqual(cached, ['Stale · last forecast', *lines])
                 next_day = Weather(cfg, cache, offline, clock=lambda: start + 12 * 3600).fetch()['Weather']
-                self.assertEqual(next_day[-2].text, 'Today: 6…10°C')
-                self.assertEqual(next_day[-2].icon, 'weather-showers-symbolic')
-                self.assertEqual(next_day[-2].secondary, '2…8°C / 3.2 mm')
-                self.assertEqual(next_day[-1], WeatherRow('Tomorrow: —', details=('Tomorrow', '—', '—', '—', '—')))
+                self.assertEqual(next_day[-2], WeatherRow(('Today', 'Rain', '6…10°C', '2…8°C', '3.2 mm'),
+                                                          'weather-showers-symbolic'))
+                self.assertEqual(next_day[-1], WeatherRow(('Tomorrow', '—', '—', '—', '—')))
                 saved = json.loads(cache.read_text())
                 del saved['forecast']['daily']['apparent_temperature_min']
                 del saved['forecast']['daily']['precipitation_sum']
@@ -340,7 +337,6 @@ class IntegrationsTests(unittest.TestCase):
                 offline.reset_mock()
                 legacy = Weather(cfg, cache, offline, clock=lambda: start + 50).fetch()['Weather']
                 offline.assert_called_once()
-                self.assertEqual(legacy[-2].secondary, '')
                 self.assertEqual(legacy[-2].details[-2:], ('—', '—'))
                 changed = dict(cfg, latitude=2)
                 self.assertEqual(Weather(changed, cache, offline, clock=lambda: start + 50).fetch()['Weather'], ['Unavailable'])

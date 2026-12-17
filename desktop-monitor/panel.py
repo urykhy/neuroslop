@@ -1,6 +1,7 @@
 """GTK/X11 panel and background rendering."""
 
 import logging
+import re
 import signal
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -40,12 +41,9 @@ def panel_gradient(opacity):
     return f'linear-gradient(to bottom, {stops})'
 
 DEMO = {
-    'Weather': [WeatherRow('6°C / 4°C / 0.1 mm', 'weather-clear-symbolic',
-                           ('Now', 'Clear', '6°C', '4°C', '0.1 mm')),
-                WeatherRow('Today: 2…8°C', 'weather-few-clouds-symbolic',
-                           ('Today', 'Partly cloudy', '2…8°C', '0…6°C', '0.2 mm'), '0…6°C / 0.2 mm'),
-                WeatherRow('Tomorrow: 1…7°C', 'weather-showers-symbolic',
-                           ('Tomorrow', 'Rain', '1…7°C', '-2…4°C', '2.4 mm'), '-2…4°C / 2.4 mm')],
+    'Weather': [WeatherRow(('Now', 'Clear', '6°C', '4°C', '0.1 mm'), 'weather-clear-symbolic'),
+                WeatherRow(('Today', 'Partly cloudy', '2…8°C', '0…6°C', '0.2 mm'), 'weather-few-clouds-symbolic'),
+                WeatherRow(('Tomorrow', 'Rain', '1…7°C', '-2…4°C', '2.4 mm'), 'weather-showers-symbolic')],
     'Audacious': ['Playing', 'Example artist — Example track', Meter('1:26 / 4:32', 32, utilization=False)],
     'Kernel': ['6.12', 'Up 3d 5h', Meter('Load 0.41/0.72/0.60', 10.25)],
     'CPU': [Meter('Load 8%', 8), Meter('Temp 51°C', 51)],
@@ -120,7 +118,6 @@ class Panel:
         self.window.set_name('flux-dashboard')
         self.geometry = self.monitor_geometry()
         self.weather_icon_size = 20 if self.geometry.width >= 2560 else 18 if self.geometry.width >= 1920 else 16
-        self.weather_icon_gap = 4
         self.art_dir = None
         self.wallpaper_strip = None
         self.wallpaper = self.load_wallpaper()
@@ -148,6 +145,8 @@ class Panel:
                 background-size: 1px 100%; background-repeat: no-repeat; background-position: left top;
             }}
             #flux-dashboard label {{ color: #b7d5f1; }}
+            #flux-dashboard .weather-grid label {{ font-family: sans-serif; font-size: 9pt; }}
+            #flux-dashboard .weather-grid .weather-precipitation-label {{ font-size: 8pt; }}
             .weather-icon {{ color: #fff; }}
             #flux-dashboard .heading {{ color: #72bbff; font-weight: bold; }}
             #flux-dashboard .compact-heading {{ font-size: 9pt; }}
@@ -409,29 +408,76 @@ class Panel:
             grid.attach(value, 1, row, 1, 1)
         return grid
 
-    def weather_row(self, row):
-        line = Gtk.Box(spacing=self.weather_icon_gap)
-        if row.icon:
-            pixbuf = weather_icon_pixbuf(row.icon, self.weather_icon_size)
-            if pixbuf:
-                icon = Gtk.Image.new_from_pixbuf(pixbuf)
-            else:
-                icon = Gtk.Image.new_from_icon_name(row.icon, Gtk.IconSize.MENU)
-                icon.set_pixel_size(self.weather_icon_size)
-                icon.get_style_context().add_class('weather-icon')
-            line.pack_start(icon, False, False, 0)
-        label = Gtk.Label(label=row.text, xalign=0)
-        label.set_ellipsize(Pango.EllipsizeMode.END)
-        if row.secondary:
-            label.set_valign(Gtk.Align.END)
-        line.pack_start(label, True, True, 0)
-        return line
+    def weather_grid(self, rows):
+        grid = Gtk.Grid(column_spacing=3)
+        grid.get_style_context().add_class('weather-grid')
+        for index, row in enumerate(rows):
+            start = index * 2
+            when, _, temperature, feels, precip = row.details
+            icon = Gtk.Image(width_request=self.weather_icon_size)
+            if row.icon:
+                pixbuf = weather_icon_pixbuf(row.icon, self.weather_icon_size)
+                if pixbuf:
+                    icon.set_from_pixbuf(pixbuf)
+                else:
+                    icon.set_from_icon_name(row.icon, Gtk.IconSize.MENU)
+                    icon.set_pixel_size(self.weather_icon_size)
+                    icon.get_style_context().add_class('weather-icon')
+            grid.attach(icon, 0, start, 1, 1)
+            for offset, (name, value) in enumerate(((when, f'{temperature} ({feels})'), ('Rain/snow', precip))):
+                for column, text in enumerate((name, value), start=1):
+                    cell = Gtk.Label(label=text, xalign=column - 1)
+                    cell.set_ellipsize(Pango.EllipsizeMode.END)
+                    if column == 2 and offset == 0:
+                        cell.set_hexpand(True)
+                        cell.temperature_colors = self.weather_temperature_colors(text)
+                        cell.set_attributes(cell.temperature_colors)
+                        cell.temperature_scale = 1.0
+                        cell.connect('size-allocate', self.fit_weather_temperature)
+                    elif column == 1 and offset == 1:
+                        cell.get_style_context().add_class('weather-precipitation-label')
+                    grid.attach(cell, column, start + offset, 1, 1)
+        return grid
+
+    @staticmethod
+    def weather_temperature_colors(text):
+        attrs = Pango.AttrList()
+        # Pango indexes UTF-8 bytes. Color each range endpoint independently.
+        for match in re.finditer(rb'(-?[0-9]+)(?:\xc2\xb0C)?', text.encode('utf-8')):
+            value = int(match[1])
+            if value == 0:
+                continue
+            color = (0xffff, 0xaaaa, 0xaaaa) if value > 0 else (0x9999, 0xc0c0, 0xffff)
+            attr = Pango.attr_foreground_new(*color)
+            attr.start_index, attr.end_index = match.span()
+            attrs.insert(attr)
+        return attrs
+
+    def fit_weather_temperature(self, label, allocation):
+        # Fit longer ranges without wrapping or letting the panel grow taller.
+        layout = label.get_layout().copy()
+        layout.set_width(-1)
+        for scale in (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.72):
+            attrs = Pango.AttrList()
+            attrs.insert(Pango.attr_scale_new(scale))
+            layout.set_attributes(attrs)
+            if layout.get_pixel_size()[0] <= allocation.width:
+                break
+        if label.temperature_scale != scale:
+            label.temperature_scale = scale
+            attrs = label.temperature_colors.copy()
+            attrs.insert(Pango.attr_scale_new(scale))
+            label.set_attributes(attrs)
 
     def weather_details(self):
         rows = [row.details for row in self.data.get('Weather', []) if isinstance(row, WeatherRow)]
         if not rows:
             return None
-        return self.hover_table(('When', 'Conditions', 'Temp', 'Apparent', 'Precipitation'), rows)
+        table = self.hover_table(('When', 'Conditions', 'Temp', 'Feels like', 'Rain/snow'), rows)
+        for y, row in enumerate(rows, start=1):
+            for x in (2, 3):
+                table.get_child_at(x, y).set_attributes(self.weather_temperature_colors(row[x]))
+        return table
 
     def hover_table(self, headers, rows, numeric=()):
         grid = Gtk.Grid(column_spacing=12, row_spacing=3, margin=8)
@@ -561,8 +607,13 @@ class Panel:
         for title in changed & self.widgets.keys():
             box = self.widgets[title]
             lines = self.data.get(title, [])
+            weather_rows = []
             if title == 'Weather':
-                box.set_has_tooltip(any(isinstance(row, WeatherRow) for row in lines))
+                weather_rows = [row for row in lines if isinstance(row, WeatherRow)]
+                box.set_has_tooltip(bool(weather_rows))
+                # Keep tomorrow in self.data for the popup, but not in the panel.
+                weather_rows = [row for row in weather_rows if row.details[0] != 'Tomorrow']
+                lines = [row for row in lines if not isinstance(row, WeatherRow)]
             if title in PROCESS_HOVERS:
                 self.hover_targets[title] = []
             if title == 'CPU':
@@ -577,7 +628,7 @@ class Panel:
                 if child in grouped:
                     self.disk_row_heights.remove_widget(child)
                 box.remove(child)
-            if not lines:
+            if not lines and not weather_rows:
                 if title in PROCESS_HOVERS:
                     box.set_has_tooltip(False)
                 continue
@@ -585,18 +636,6 @@ class Panel:
             for index, row in enumerate([HEADINGS.get(title, title), *([] if network_rows else lines)]):
                 if isinstance(row, MailCounts):
                     box.pack_start(self.mail_grid(row), False, False, 0)
-                    continue
-                if isinstance(row, WeatherRow):
-                    line = self.weather_row(row)
-                    if row.secondary:
-                        indent = self.weather_icon_size + self.weather_icon_gap if row.icon else 0
-                        label = Gtk.Label(label=row.secondary, xalign=0, margin_start=indent)
-                        label.set_ellipsize(Pango.EllipsizeMode.END)
-                        group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-                        group.pack_start(line, False, False, 0)
-                        group.pack_start(label, False, False, 0)
-                        line = group
-                    box.pack_start(line, False, False, 0)
                     continue
                 if isinstance(row, DiskTemperature):
                     columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -655,6 +694,8 @@ class Panel:
                         self.hover_targets[title].append((resource, label, bar))
             if network_rows:
                 box.pack_start(self.network_grid(lines), False, False, 0)
+            if weather_rows:
+                box.pack_start(self.weather_grid(weather_rows), False, False, 0)
             if title in PROCESS_HOVERS:
                 box.set_has_tooltip(bool(self.hover_targets[title]))
             box.show_all()

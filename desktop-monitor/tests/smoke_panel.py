@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from dashboard import DEFAULTS, load_config
-from integrations import MailCounts
-from panel import Gdk, GdkPixbuf, Gio, GLib, Gtk, Panel, SECTION_GAP
+from integrations import MailCounts, WeatherRow
+from panel import Gdk, GdkPixbuf, Gio, GLib, Gtk, Panel, Pango, SECTION_GAP
 from weather_icons import SHAPES, weather_icon_pixbuf
 
 
@@ -61,23 +61,27 @@ def check_panel(wallpaper):
     assert tuple(strip.get_pixels()[:3]) == (59, 77, 96)  # The panel crops the bottom half.
     assert panel.widgets['NVIDIA'] and panel.widgets['Mail']
     weather = panel.widgets['Weather']
-    heading, conditions, today_group, tomorrow_group = weather.get_children()
-    today, today_extra = today_group.get_children()
-    tomorrow, tomorrow_extra = tomorrow_group.get_children()
-    weather_rows = (heading, conditions, today, today_extra, tomorrow, tomorrow_extra)
-    for upper, lower in zip(weather_rows, weather_rows[1:]):
-        _, top = upper.translate_coordinates(panel.window, 0, 0)
-        _, next_top = lower.translate_coordinates(panel.window, 0, 0)
-        assert next_top == top + upper.get_allocated_height()
+    heading, weather_grid = weather.get_children()
+    assert heading.get_text() == 'Weather'
+    assert isinstance(weather_grid, Gtk.Grid)
+    expected_rows = [('Now', '6°C (4°C)'), ('Rain/snow', '0.1 mm'),
+                     ('Today', '2…8°C (0…6°C)'), ('Rain/snow', '0.2 mm')]
+    assert weather_grid.get_child_at(1, len(expected_rows)) is None
+    origins = []
+    for row, expected in enumerate(expected_rows):
+        name, value = (weather_grid.get_child_at(column, row) for column in (1, 2))
+        assert (name.get_text(), value.get_text()) == expected
+        assert not name.get_layout().is_ellipsized() and not value.get_layout().is_ellipsized()
+        assert value.get_layout().get_line_count() == 1
+        assert name.get_xalign() == 0 and value.get_xalign() == 1
+        origins.append(name.translate_coordinates(panel.window, 0, 0))
+    assert len({x for x, _ in origins}) == 1
+    assert all(top < bottom for (_, top), (_, bottom) in zip(origins, origins[1:]))
+    assert temperature_tints(weather_grid.get_child_at(2, 2)) == [('2', 'red'), ('8°C', 'red'), ('6°C', 'red')]
     icon_size = 20 if geo.width >= 2560 else 18 if geo.width >= 1920 else 16
-    assert today_extra.get_text() == '0…6°C / 0.2 mm' and not today_extra.get_layout().is_ellipsized()
-    assert tomorrow_extra.get_text() == '-2…4°C / 2.4 mm' and not tomorrow_extra.get_layout().is_ellipsized()
-    for row, name, text in ((conditions, 'weather-clear-symbolic', '6°C / 4°C / 0.1 mm'),
-                            (today, 'weather-few-clouds-symbolic', 'Today: 2…8°C'),
-                            (tomorrow, 'weather-showers-symbolic', 'Tomorrow: 1…7°C')):
-        icon, label = row.get_children()
+    for row, name in ((0, 'weather-clear-symbolic'), (2, 'weather-few-clouds-symbolic')):
+        icon = weather_grid.get_child_at(0, row)
         assert icon.get_pixbuf() == weather_icon_pixbuf(name, icon_size)
-        assert label.get_text() == text and not label.get_layout().is_ellipsized()
     drawings = set()
     for name in SHAPES:
         image = weather_icon_pixbuf(f'weather-{name}-symbolic', icon_size)
@@ -87,20 +91,17 @@ def check_panel(wallpaper):
         assert colors == {(255, 255, 255)}
         drawings.add(pixels)
     assert len(drawings) == len(SHAPES)
-    for row, extra in ((today, today_extra), (tomorrow, tomorrow_extra)):
-        main_label = row.get_children()[1]
-        x, y = main_label.translate_coordinates(panel.window, 0, 0)
-        assert extra.translate_coordinates(panel.window, 0, 0) == (x, y + main_label.get_allocated_height())
     assert weather.get_has_tooltip()
     assert weather.get_tooltip_window() == panel.weather_popup
     assert weather.emit('query-tooltip', 5, 5, False, Gtk.Tooltip())
     table = panel.weather_popup.get_child()
     assert [[table.get_child_at(x, y).get_text() for x in range(5)] for y in range(4)] == [
-        ['When', 'Conditions', 'Temp', 'Apparent', 'Precipitation'],
+        ['When', 'Conditions', 'Temp', 'Feels like', 'Rain/snow'],
         ['Now', 'Clear', '6°C', '4°C', '0.1 mm'],
         ['Today', 'Partly cloudy', '2…8°C', '0…6°C', '0.2 mm'],
         ['Tomorrow', 'Rain', '1…7°C', '-2…4°C', '2.4 mm'],
     ]
+    assert temperature_tints(table.get_child_at(3, 3)) == [('-2', 'blue'), ('4°C', 'red')]
     _, date, local_time = panel.widgets['Clock'].get_children()
     assert local_time.get_style_context().has_class('clock-time')
     assert local_time.get_allocated_height() > date.get_allocated_height()
@@ -257,7 +258,32 @@ def check_panel(wallpaper):
             panel.update({'Swap processes': []})
             assert process_popup.get_child().get_child_at(0, 1).get_text() == 'No swapped processes'
     check_mail_click(panel)
+    forecast = WeatherRow(('Today', 'Snow', '-24…-12°C', '-31…-19°C', '12.8 mm'), 'weather-snow-symbolic')
+    current, _, tomorrow = panel.data['Weather']
+    panel.update({'Weather': [current, forecast, tomorrow]})
+    GLib.timeout_add(200, stop)
+    Gtk.main()
+    _, weather_grid = weather.get_children()
+    temperatures = weather_grid.get_child_at(2, 2)
+    layout = temperatures.get_layout()
+    assert temperatures.get_text() == '-24…-12°C (-31…-19°C)'
+    assert layout.get_line_count() == 1 and not layout.is_ellipsized()
+    assert temperature_tints(temperatures) == [('-24', 'blue'), ('-12°C', 'blue'), ('-31', 'blue'), ('-19°C', 'blue')]
+    text_width, text_height = layout.get_pixel_size()
+    assert text_width <= temperatures.get_allocated_width() and text_height <= temperatures.get_allocated_height()
+    assert panel.window.get_size() == (width, height)
     print(f'Panel: {width}×{height}, bottom-aligned; desktop window hint set')
+
+
+def temperature_tints(label):
+    text = label.get_text().encode('utf-8')
+    tinted = []
+    for attr in label.get_layout().get_attributes().get_attributes():
+        if attr.klass.type == Pango.AttrType.FOREGROUND:
+            color = attr.as_color().color
+            tinted.append((text[attr.start_index:attr.end_index].decode('utf-8'),
+                           'red' if color.red > color.blue else 'blue'))
+    return tinted
 
 
 def check_mail_click(panel):

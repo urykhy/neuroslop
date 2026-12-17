@@ -377,10 +377,8 @@ def weather_icon(code, is_day=True):
 
 @dataclass(frozen=True)
 class WeatherRow:
-    text: str
+    details: tuple[str, str, str, str, str]
     icon: str | None = None
-    details: tuple[str, str, str, str, str] = ('', '', '', '', '')
-    secondary: str = ''
 
 
 CURRENT_WEATHER_FIELDS = ('temperature_2m', 'apparent_temperature', 'precipitation', 'weather_code', 'is_day')
@@ -395,8 +393,8 @@ def weather_lines(data, timestamp=None):
     apparent, amount = current.get('apparent_temperature'), current.get('precipitation')
     feels = f'{apparent:.0f}°C' if apparent is not None else '—'
     precip = f'{amount:.1f} mm' if amount is not None else '—'
-    lines = [WeatherRow(f'{temperature} / {feels} / {precip}', weather_icon(code, current.get('is_day', 1)),
-                        ('Now', condition(code), temperature, feels, precip))]
+    lines = [WeatherRow(('Now', condition(code), temperature, feels, precip),
+                        weather_icon(code, current.get('is_day', 1)))]
     def daily_value(field, index):
         series = daily.get(field) or []
         return series[index] if index < len(series) else None
@@ -418,7 +416,7 @@ def weather_lines(data, timestamp=None):
     for offset, label in enumerate(('Today', 'Tomorrow')):
         forecast = days.get(today + timedelta(days=offset))
         if forecast is None:
-            lines.append(WeatherRow(f'{label}: —', details=(label, '—', '—', '—', '—')))
+            lines.append(WeatherRow((label, '—', '—', '—', '—')))
             continue
         index, low, high = forecast
         temperature = f'{low:.0f}…{high:.0f}°C'
@@ -428,9 +426,8 @@ def weather_lines(data, timestamp=None):
         total = daily_value('precipitation_sum', index)
         amount = f'{total:.1f} mm' if total is not None else '—'
         code = daily_value('weather_code', index)
-        lines.append(WeatherRow(f'{label}: {temperature}', weather_icon(code),
-                                (label, condition(code) if code is not None else '—', temperature, feels, amount),
-                                f'{feels} / {amount}' if feels != '—' or total is not None else ''))
+        lines.append(WeatherRow((label, condition(code) if code is not None else '—', temperature, feels, amount),
+                                weather_icon(code)))
     return lines
 
 
