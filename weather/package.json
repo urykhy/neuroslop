@@ -1,0 +1,20 @@
+{
+  "name": "daybreak-weather",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test tests/*.test.js",
+    "android": "if test -x .dev/task; then .dev/task android; else task android; fi"
+  },
+  "dependencies": {
+    "lucide-svelte": "0.468.0",
+    "svelte": "5.61.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "5.1.1",
+    "vite": "6.4.6"
+  }
+}

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_root"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_medium"
+    android:paddingStart="8dp" android:paddingEnd="8dp" android:paddingTop="3dp" android:paddingBottom="3dp">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:gravity="center_vertical" android:baselineAligned="false">
+
+    <LinearLayout android:id="@+id/widget_clock_panel" android:layout_width="0dp" android:layout_weight="46" android:layout_height="wrap_content"
+        android:orientation="vertical" android:gravity="center_horizontal" android:paddingEnd="5dp">
+        <TextClock android:id="@+id/widget_date" style="@style/WidgetText"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:format12Hour="EEE, d MMM" android:format24Hour="EEE, d MMM" android:textSize="14sp" />
+        <TextClock android:id="@+id/widget_clock" style="@style/WidgetText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:format12Hour="h:mm" android:format24Hour="HH:mm"
+            android:gravity="center" android:singleLine="true" android:textSize="49sp" android:textStyle="bold"
+            android:fontFamily="sans-serif-condensed" android:letterSpacing="-0.03"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="26sp" android:autoSizeMaxTextSize="49sp" />
+        <TextClock android:id="@+id/widget_meridiem" style="@style/WidgetText"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:gravity="center" android:format12Hour="a" android:format24Hour="&#160;" android:textSize="12sp" />
+        <LinearLayout android:id="@+id/widget_alarm" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="3dp" android:gravity="center" android:visibility="gone">
+            <ImageView android:id="@+id/widget_alarm_icon" android:src="@drawable/widget_alarm" android:layout_width="14dp"
+                android:layout_height="14dp" android:layout_marginEnd="3dp" android:importantForAccessibility="no" />
+            <TextView android:id="@+id/widget_alarm_time" style="@style/WidgetText" android:layout_width="wrap_content"
+                android:layout_height="19dp" android:gravity="center" android:singleLine="true" android:ellipsize="end" android:textSize="14sp"
+                android:autoSizeTextType="uniform" android:autoSizeMinTextSize="11sp" android:autoSizeMaxTextSize="14sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout android:id="@+id/widget_weather_panel" android:layout_width="0dp" android:layout_weight="54" android:layout_height="wrap_content"
+        android:orientation="vertical" android:gravity="center_horizontal">
+        <TextView android:id="@+id/widget_place" style="@style/WidgetText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:gravity="center" android:singleLine="true" android:ellipsize="end"
+            android:textSize="14sp" android:textStyle="bold" android:visibility="gone" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center">
+            <ImageView android:id="@+id/widget_icon" android:src="@drawable/widget_cloud" android:layout_width="@dimen/widget_temperature_size"
+                android:layout_height="@dimen/widget_temperature_size" android:layout_marginEnd="4dp" />
+            <TextView android:id="@+id/widget_temperature" style="@style/WidgetText" android:layout_width="wrap_content"
+                android:layout_height="37dp" android:gravity="center" android:singleLine="true" android:text="—"
+                android:fontFamily="sans-serif-condensed" android:textSize="@dimen/widget_temperature_size"
+                android:autoSizeTextType="uniform" android:autoSizeMinTextSize="16sp" android:autoSizeMaxTextSize="@dimen/widget_temperature_size" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/widget_measurements" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center">
+            <ImageView android:id="@+id/widget_wind_icon" android:src="@drawable/widget_wind" android:layout_width="14dp"
+                android:layout_height="14dp" android:layout_marginEnd="2dp" android:importantForAccessibility="no" />
+            <TextView android:id="@+id/widget_wind" style="@style/WidgetText" android:layout_width="wrap_content"
+                android:layout_height="20dp" android:gravity="center" android:singleLine="true" android:ellipsize="end"
+                android:textSize="14sp" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="14sp" />
+            <ImageView android:id="@+id/widget_precip_icon" android:src="@drawable/widget_droplet" android:layout_width="14dp"
+                android:layout_height="14dp" android:layout_marginStart="5dp" android:layout_marginEnd="2dp" android:importantForAccessibility="no" />
+            <TextView android:id="@+id/widget_precip" style="@style/WidgetText" android:layout_width="wrap_content"
+                android:layout_height="20dp" android:gravity="center" android:singleLine="true" android:ellipsize="end"
+                android:textSize="14sp" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="14sp" />
+        </LinearLayout>
+        <TextView android:id="@+id/widget_notice" style="@style/WidgetText" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:gravity="center" android:singleLine="true"
+            android:ellipsize="end" android:textSize="13sp" android:visibility="gone" />
+    </LinearLayout>
+    </LinearLayout>
+
+    <ImageButton android:id="@+id/widget_settings" android:src="@drawable/widget_settings"
+        android:layout_width="24dp" android:layout_height="21dp" android:layout_gravity="end|bottom"
+        android:padding="2dp" android:scaleType="fitCenter" android:background="@android:color/transparent"
+        android:contentDescription="Widget settings" />
+</FrameLayout>

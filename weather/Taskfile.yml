@@ -1,0 +1,70 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task: android
+
+  frontend:deps:
+    internal: true
+    cmds:
+      - |
+        if [ ! -e node_modules ] && [ -d .dev/frontend/node_modules ]; then
+          ln -s .dev/frontend/node_modules node_modules
+        fi
+    preconditions:
+      - sh: test -d node_modules || test -d .dev/frontend/node_modules
+        msg: Run npm ci to install the frontend dependencies.
+
+  dev:
+    desc: Start the Svelte development server
+    deps: [frontend:deps]
+    cmds:
+      - npm run dev -- --host 127.0.0.1 {{.CLI_ARGS}}
+
+  build:
+    desc: Build the Svelte frontend
+    deps: [frontend:deps]
+    cmds:
+      - npm run build
+
+  test:
+    desc: Run the unit tests
+    cmds:
+      - npm test
+
+  android:
+    desc: Build and verify the Android debug APK
+    deps: [build]
+    cmds:
+      - |
+        set -eu
+        sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$PWD/.dev/android-sdk}}"
+        tools="$sdk/build-tools/35.0.0"
+        platform="$sdk/platforms/android-35/android.jar"
+        source=android/app/src/main
+        out="$PWD/android/build"
+        mkdir -p "$out/classes" "$out/dex" "$out/generated"
+        node scripts/widget-assets.mjs "$out/art-res"
+
+        "$tools/aapt2" compile --dir "$source/res" -o "$out/resources.zip"
+        "$tools/aapt2" compile --dir "$out/art-res" -o "$out/art.zip"
+        "$tools/aapt2" link -I "$platform" --manifest "$source/AndroidManifest.xml" -A dist --java "$out/generated" \
+          --min-sdk-version 26 --target-sdk-version 35 --version-code 44 --version-name 0.9.29 \
+          --debug-mode "$out/resources.zip" "$out/art.zip" -o "$out/unsigned.apk"
+        javac --release 11 -classpath "$platform" -d "$out/classes" "$out/generated/app/daybreak/weather/R.java" \
+          "$source"/java/app/daybreak/weather/*.java
+        "$tools/d8" --lib "$platform" --min-api 26 --output "$out/dex" "$out"/classes/app/daybreak/weather/*.class
+        jar --update --no-manifest --file "$out/unsigned.apk" -C "$out/dex" classes.dex
+        "$tools/zipalign" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
+
+        key="${DAYBREAK_DEBUG_KEYSTORE:-${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore}"
+        if [ ! -f "$key" ]; then
+          mkdir -p "$(dirname "$key")"
+          keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
+        fi
+        "$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
+          --out "$out/daybreak-debug.apk" "$out/aligned.apk"
+        "$tools/apksigner" verify "$out/daybreak-debug.apk"
+        printf 'Built and verified %s\n' "$out/daybreak-debug.apk"
