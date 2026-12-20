@@ -20,6 +20,8 @@ UNIT = re.compile(r'\b(кг|шт|ш[пт]|wt|wr|ит|ut|kg|л|l|г)\b', re.I)
 HEADER = re.compile(r'\b[а-я]{0,3}ссов\w*\s+чек|онлайн\s*[-–]\s*касса', re.I)
 TEXT_PRICE = re.compile(fr'(?<!\d)({AMOUNT})\s*[*×xх%]\s*({QTY})\s*'
                         fr'(шт|шп|кг|г|л|мл|pcs|kg|wt|ut)?\s*\.?\s*(=)?\s*({AMOUNT})\s*[|—.]*$', re.I)
+QTY_FIRST = re.compile(fr'(?<![\d.,])({QTY})\s*[*×xх]\s*({AMOUNT})\s*=\s*({AMOUNT})[АБВГДЕAB]?[ |—.]*$', re.I)
+SKU = re.compile(r'^\W*(?:[\[({][^\s\])}]{1,3}[\])}]?\s+)?(?:\d\s*){7,18}(?=\W|[а-яa-z])', re.I)
 
 
 def text_items(text):
@@ -31,15 +33,24 @@ def text_items(text):
         if is_footer(probe):
             break
         row = TEXT_PRICE.search(line)
-        if row and (row[3] or row[4]):
+        reversed_row = QTY_FIRST.search(line)
+        if reversed_row or row and (row[3] or row[4]):
+            if reversed_row:
+                row = reversed_row
+                qty_text, price_text, total_text = row.groups()
+                printed_unit = ''
+            else:
+                price_text, qty_text, printed_unit, _, total_text = row.groups()
             head = line[:row.start()].strip()
             tax_prefix = is_tax(SimpleNamespace(text=head)) or TAX_LABEL.match(fold(head))
             parts = [*names, head] if head and not tax_prefix else names
             name = re.sub(r'^\d{1,3}[.)]?\s+', '', ' '.join(parts)).strip()
-            price, total = as_kopecks(row[1]), as_kopecks(row[5])
-            qty = Decimal(row[2].replace(',', '.'))
+            if reversed_row:
+                name = SKU.sub('', name).strip(' .,-')
+            price, total = as_kopecks(price_text), as_kopecks(total_text)
+            qty = Decimal(qty_text.replace(',', '.'))
             if name and qty > 0 and abs(price * qty - total) <= (1 if qty % 1 else 0):
-                unit = {'kg': 'кг', 'г': 'г', 'л': 'л', 'мл': 'мл', 'кг': 'кг'}.get((row[3] or '').lower(), 'шт' if qty % 1 == 0 else '')
+                unit = {'kg': 'кг', 'г': 'г', 'л': 'л', 'мл': 'мл', 'кг': 'кг'}.get((printed_unit or '').lower(), 'шт' if qty % 1 == 0 else '')
                 size = ocr_package_size(name)
                 items.append(dict(name=without_ocr_measure(name, size)[:250], quantity=format(qty.normalize(), 'f'),
                                   unit=unit, unit_price=price, total=total, category='Другое', package_size=size))

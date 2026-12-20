@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 from shutil import which
 import unittest
@@ -6,6 +7,7 @@ from ledger import ocr, parse_receipt
 from package_measure import ocr_package_size, package_size, without_ocr_measure
 from receipt_blocks import evidence_rows, expression, join_wrapped, proofread_name
 from receipt_layout import Line, Word, numeric_item, pair_rows, preferred_size
+from receipt_split_columns import split_values
 
 
 def line(text, y):
@@ -73,6 +75,44 @@ class ReceiptLayoutTest(unittest.TestCase):
                          [(100, 450, 19600, 1, 19600, False)])
         self.assertEqual(evidence_rows([price], [(110, 19609)], 30), [])
         self.assertEqual(evidence_rows([(100, 450, *expression('196.00*1'))], [], 30), [])
+
+    def test_quantity_first_text_accepts_tax_class_suffix_and_strips_sku(self):
+        receipt = parse_receipt('''Кассовый чек
+[М] 4607174579668 Нектар 1л
+1.000 * 300.90 = 300.90Б
+1234567890123 Яблоки
+0.352 * 299.99 = 105.60А
+ИТОГ: 406.50
+''')
+        self.assertEqual([(i['name'], i['quantity'], i['unit_price'], i['total']) for i in receipt['items']],
+                         [('Нектар', '1', 30090, 30090), ('Яблоки', '0.352', 29999, 10560)])
+        self.assertEqual(receipt['items'][0]['package_size'], dict(amount=1000, unit='мл'))
+
+    def test_split_column_one_digit_conflict_requires_printed_count_and_total(self):
+        expressions = [(100, Decimal(1), 7999), (200, Decimal(2), 3000)]
+        amounts = [(118, 7990), (119, 7990), (205, 6000)]
+        rows = split_values(expressions, amounts, 30, expected_count=2, expected_total=13990)
+        self.assertEqual(rows, [(100, 1, 7990, 7990, True), (200, 2, 3000, 6000, False)])
+        for count, total in ((None, 13990), (2, None), (3, 13990), (2, 13991)):
+            with self.subTest(count=count, total=total):
+                self.assertEqual(split_values(expressions, amounts, 30, expected_total=total, expected_count=count), [])
+        self.assertEqual(split_values(expressions, amounts[1:], 30, 13990, 2), [])
+
+    def test_split_column_photo(self):
+        photo = Path(__file__).resolve().parents[1] / 'IMG_20261220_130931.jpg'
+        if not photo.is_file() or not which('tesseract'):
+            self.skipTest('Original photo and Tesseract rus+eng are needed for the OCR regression')
+        result, raw = ocr(photo)
+        expected = [11990, 7990, 30090, 14490, 9990, 8690, 1900]
+        self.assertEqual([i['total'] for i in result['items']], expected)
+        self.assertEqual([i['unit_price'] for i in result['items']], expected)
+        self.assertEqual([i['quantity'] for i in result['items']], ['1'] * len(expected))
+        self.assertEqual(result['total'], 85140)
+        self.assertEqual(result['purchased'], '2026-12-20T12:57')
+        self.assertIn('Split-column OCR', raw)
+        for item, word in zip(result['items'], ('хачапури', 'багет', 'нектар', 'чай', 'viola', 'very berry', 'пакет')):
+            self.assertIn(word, item['name'].lower())
+            self.assertNotRegex(item['name'], r'\d{7,}')
 
     def test_midword_wrap_only_repairs_unambiguous_dictionary_match(self):
         parts = ['Хлеб с, че', 'C*OKOM и солью']

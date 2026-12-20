@@ -10,3 +10,4 @@ __pycache__/
 build/
 local.properties
 resume
+/IMG_*.jpg

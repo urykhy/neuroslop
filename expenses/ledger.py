@@ -24,6 +24,7 @@ from correction_memory import add_origins, record_review, suggestions
 from package_measure import ocr_package_size, package_size, validate_size, without_ocr_measure
 from receipt_blocks import block_items, text_items
 from receipt_layout import header_geometry, layout_items, read_lines
+from receipt_split_columns import split_column_items
 
 
 ROOT = Path(__file__).resolve().parent
@@ -169,6 +170,15 @@ def ocr(path):
                 block_rows, block_text, block_total = block_items(gray, work, run, morphology().word_is_known)
             except (subprocess.SubprocessError, OSError):
                 logging.warning('Item block OCR failed for %s', path.name, exc_info=True)
+        split_rows, split_text = [], ''
+        if not reconciled and not positioned and not (
+                (known_total is not None or block_total is not None) and block_rows
+                and sum(i['total'] for i in block_rows) == (known_total if known_total is not None else block_total)):
+            try:
+                split_rows, split_text = split_column_items(gray, work, run, morphology().word_is_known,
+                                                            '\n'.join((plain, enhanced, sparse)), known_total)
+            except (subprocess.SubprocessError, OSError):
+                logging.warning('Split-column OCR failed for %s', path.name, exc_info=True)
     result = headline
     text = plain + '\n\n--- Enhanced OCR ---\n' + enhanced
     for key in ('shop', 'total', 'purchased'):
@@ -197,6 +207,9 @@ def ocr(path):
         if block_rows and len(block_rows) >= len(result['items']):
             result['items'] = block_rows
         text = '--- Item block OCR ---\n' + block_text + '\n\n--- Full receipt OCR ---\n' + text
+    if split_rows and (known_total is not None or len(split_rows) >= len(result['items'])):
+        result['items'] = split_rows
+        text = '--- Split-column OCR ---\n' + split_text + '\n\n--- Full receipt OCR ---\n' + text
     result.update(qr)
     return result, text
 
