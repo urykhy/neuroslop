@@ -62,28 +62,57 @@ def text_items(text):
     return items
 
 
-def flatten(gray):
+def slopes(gray, half=False):
     """Estimate changing text slope from local horizontal ink projections."""
-    sample = gray.resize((350, round(gray.height * 350 / gray.width)))
+    width = 250 if half else 350
+    sample = gray.resize((width, round(gray.height * width / gray.width)))
     w, h = sample.size
-    ink = ImageChops.subtract(sample.filter(ImageFilter.GaussianBlur(2)), sample).load()
+    if half:
+        # Shorter lines need a larger vertical window and stronger weight on
+        # dense projections. Ignore the shadow near the edge of the paper.
+        ink = sample.point(lambda v: 255 if v < 165 else 0).load()
+    else:
+        ink = ImageChops.subtract(sample.filter(ImageFilter.GaussianBlur(2)), sample).load()
+    radius = round(w * (.65 if half else .34))
+    columns = range(16, w - (32 if half else 19), 2)
+    power = 3 if half else 2
+    shifts = [(offset, [round(offset * (x / w - .5)) for x in range(w)]) for offset in range(-54, 57, 2)]
     nodes = []
     for middle in range(0, h + 1, max(24, round(w * .16))):
-        radius = round(w * .34)
-        points = [(x, y) for y in range(max(0, middle - radius), min(h, middle + radius))
-                  for x in range(16, w - 19, 2) if ink[x, y] > 22]
+        points = [(x, y - middle + radius + 30) for y in range(max(0, middle - radius), min(h, middle + radius))
+                  for x in columns if ink[x, y] > 22]
         best, value = 0, 0
-        for offset in range(-54, 57, 2):
+        for offset, shift in shifts:
             projection = [0] * (2 * radius + 64)
             for x, y in points:
-                projection[y - middle + radius + 30 - round(offset * (x / w - .5))] += 1
-            score = sum(c * c for c in projection) - len(points) * abs(offset) * .10
+                projection[y - shift[x]] += 1
+            score = sum(c ** power for c in projection) - len(points) * abs(offset) * .10
             if score > value:
                 best, value = offset, score
         scale = gray.width / w
         nodes.append((min(gray.height, round(middle * scale)), best * scale))
     if nodes[-1][0] != gray.height:
         nodes.append((gray.height, nodes[-1][1]))
+    return nodes
+
+
+def unfold(gray):
+    """Let the two sides tilt independently while keeping the spine continuous."""
+    mid = gray.width // 2
+    mesh = []
+    for left, right, direction in ((0, mid, -1), (mid, gray.width, 0)):
+        nodes = slopes(gray.crop((left, 0, right, gray.height)), half=True)
+        smooth = [(y, median(s for z, s in nodes if abs(z - y) < mid * .45)) for y, _ in nodes]
+        for (a, sa), (b, sb) in zip(smooth, smooth[1:]):
+            if b > a:
+                mesh.append(((left, a, right, b),
+                             (left, a + direction * sa, left, b + direction * sb,
+                              right, b + (direction + 1) * sb, right, a + (direction + 1) * sa)))
+    return gray.transform(gray.size, Image.Transform.MESH, mesh, Image.Resampling.BICUBIC, fillcolor=255)
+
+
+def flatten(gray):
+    nodes = slopes(gray)
     mesh = [((0, a, gray.width, b), (0, a - sa / 2, 0, b - sb / 2,
                                    gray.width, b + sb / 2, gray.width, a + sa / 2))
             for (a, sa), (b, sb) in zip(nodes, nodes[1:]) if b > a]
@@ -293,7 +322,19 @@ def trace_name_lines(image, glyph):
     return result
 
 
-def block_items(gray, work, run, known_word=None):
+def confirmed_payment(lines, amounts, glyph, item_sum):
+    """Require a printed payment and an independent column read at the same height."""
+    for line in lines:
+        # A later product, tax or split tender can also end in =amount.
+        match = re.fullmatch(r'([^\d=]{0,40})=\s*(\d{1,8}[.,]\s*\d{2})\s*', line.text)
+        if not match or UNIT.search(match[1]) or as_kopecks(re.sub(r'\s', '', match[2])) != item_sum:
+            continue
+        if any(value == item_sum and abs(y - line.center) < glyph * .8 for y, value in amounts):
+            return True
+    return False
+
+
+def block_items(gray, work, run, known_word=None, *, folded=False):
     """Read labels and amounts independently, and match by height and arithmetic."""
     gray = gray.copy()
     gray.thumbnail((1550, 3900))
@@ -303,7 +344,6 @@ def block_items(gray, work, run, known_word=None):
     background = gray.resize((max(1, w // 8), max(1, h // 8))).filter(ImageFilter.GaussianBlur(6))
     normalized = ImageChops.subtract(gray, background.resize(gray.size, Image.Resampling.BICUBIC), offset=230)
     normalized = normalized.point(lambda v: min(255, max(0, (v - 118) * 3)))
-    flat, nodes = flatten(normalized)
 
     def scan(name, image, box, numeric=False, mode='6', border=(12, 12, 12, 12)):
         path = work / f'blocks-{name}.png'
@@ -313,17 +353,27 @@ def block_items(gray, work, run, known_word=None):
         return read_lines(run([str(path), 'stdout', '-l', 'eng' if numeric else 'rus+eng',
                                '--psm', mode, *args, 'tsv']), x - border[0], y - border[1])
 
+    if folded:
+        flat = unfold(normalized)
+        nodes = []
+        # Stay in the rectified coordinate system. Vary crop margins to
+        # separate price expressions from package sizes and unit labels.
+        strips = (('price', flat, True, .53, .69, 'price'),
+                  ('flat-price', flat, True, .54, .71, 'price'),
+                  ('amount', flat, True, .80, .97, 'total'),
+                  ('flat-amount', flat, True, .81, .96, 'total'))
+    else:
+        flat, nodes = flatten(normalized)
+        strips = (('price', normalized, False, .55, .755, 'price'),
+                  ('flat-price', flat, True, .48, .82, 'price'),
+                  ('amount', normalized, False, .84, .983, 'total'),
+                  ('flat-amount', flat, True, .78, .995, 'total'))
     page = scan('page', flat, (round(w * .015), 0, round(w * .99), h))
     if not page:
         return [], '', None
-    # The strips overlap the likely printed region; the page pass can also
-    # supply left-aligned or inline expressions outside those strips.
+    # The page pass can also supply expressions outside the numeric strips.
     prices, amounts, heights = [], [], []
-    for name, image, corrected, left, right, kind in (
-            ('price', normalized, False, .55, .755, 'price'),
-            ('flat-price', flat, True, .48, .82, 'price'),
-            ('amount', normalized, False, .84, .983, 'total'),
-            ('flat-amount', flat, True, .78, .995, 'total')):
+    for name, image, corrected, left, right, kind in strips:
         for line in scan(name, image, (round(left * w), round(.04 * h), round(right * w), round(.94 * h)), True):
             x = line.words[0].x
             y = line.center if corrected else row_y(line.center, (x + line.words[-1].right) / 2, w, nodes)
@@ -337,6 +387,7 @@ def block_items(gray, work, run, known_word=None):
                 match = LINE_AMOUNT.search(line.text.replace(' ', '').rsplit('=', 1)[-1])
                 if match:
                     amounts.append((y, as_kopecks(match[1])))
+    column_amounts = amounts.copy()
     for line in page:
         if is_footer(line):
             continue
@@ -366,13 +417,26 @@ def block_items(gray, work, run, known_word=None):
     for i, (y, x, price, qty, total, check) in enumerate(rows):
         top = max(0, round(y - glyph * 3.9 if i == 0 else previous + glyph * .39))
         bottom = min(h, round(y + glyph * .45))
+        starts = []
+        if folded:
+            # The tax line belongs to the preceding item. Use the printed
+            # index at the left, not the bounding box of a slanted full row.
+            starts = [word.y for line in page if (word := line.words[0]).x < w * .15
+                      and re.fullmatch(r'\d{1,3}[.)]?', word.text) and top < word.y < y]
+            if len(starts) == 1:
+                top = max(top, round(starts[0] - glyph * .65))
+                if y - starts[0] < glyph:
+                    bottom = min(h, round(y + glyph * .85))
         previous = y
         strip = flat.crop((0, top, w, bottom))
+        if len(starts) == 1:
+            ImageDraw.Draw(strip).rectangle((0, 0, w // 3, max(0, round(starts[0] - top - glyph * .12))), fill=255)
         # Hide the price and unit text on the anchor line, not the right end
         # of the preceding (potentially full-width) product name.
-        ImageDraw.Draw(strip).rectangle((max(0, round(x - glyph * .14)), max(0, round(y - top - glyph * .40)),
+        margin = .63 if folded else .40
+        ImageDraw.Draw(strip).rectangle((max(0, round(x - glyph * .14)), max(0, round(y - top - glyph * margin)),
                                          w, strip.height), fill=255)
-        name_box = (round(w * .012), 0, round(w * .99), strip.height)
+        name_box = (round(w * .012), 0, round(w * (.96 if folded else .99)), strip.height)
         reading = scan(f'name-{i}', strip, name_box)
         name = clean_name(reading)
         traced, alternate, reconciled, reduced_size_read = [], [], [], []
@@ -427,13 +491,15 @@ def block_items(gray, work, run, known_word=None):
             item['package_warning'] = 'Check the pack weight or volume against the photo'
         items.append(item)
         raw.extend(line.text for line in reading)
-    # A washed-out ИТОГ label is common. Only recover it from two separate
-    # printed occurrences after the last item, agreeing with the item sum and
-    # separated by a receipt tax summary (not by another product).
+    # A washed-out ИТОГ label is common. Look for two occurrences separated
+    # by a tax summary, or a separately verified payment after multiple rows.
     item_sum = sum(i['total'] for i in items)
     after_items = [line for line in page if line.center > rows[-1][0] + glyph]
     corroborated_total = None
     if len(items) == len(rows) and item_sum > 0 and not any(i.get('ocr_warning') for i in items):
+        if len(items) >= 2 and confirmed_payment(after_items[:6], column_amounts, glyph, item_sum):
+            corroborated_total = item_sum
+
         def contains_sum(line):
             match = LINE_AMOUNT.search(line.text.strip(' |—-'))
             return (match and as_kopecks(match[1]) == item_sum

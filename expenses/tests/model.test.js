@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { localSearch, percent, report, productHistory, unitRate } from '../ui/model.js';
+import { localSearch, percent, report, productHistory, unitRate, knownGoods, goodHints } from '../ui/model.js';
+
+test('editing hints use approved goods, prioritise the shop and tolerate noisy OCR', () => {
+  const row = (id, name, shop, status = 'approved') => ({id, shop, status, items:[{name, category:'Продукты'}]});
+  const goods = knownGoods([
+    row('1', 'Вода минеральная', 'Б'), row('2', 'Вода боржоми', 'А'), row('3', 'ВОДА БОРЖОМИ', 'Б'),
+    row('4', 'Вода сырая', 'А', 'review'), row('editing', 'Вода из этого чека', 'А'),
+  ], 'editing');
+  const names = text => goodHints(goods, text, 'А').map(g => g.name);
+  assert.deepEqual(names('вод'), ['Вода боржоми', 'Вода минеральная']);
+  assert.deepEqual(names('вода бор'), ['Вода боржоми']);
+  assert.deepEqual(names('боржмои'), ['Вода боржоми']);
+  assert.deepEqual(names('5917Вода БОРЖОМИ мин .гидрокар'), ['Вода боржоми']);
+  assert.deepEqual(names(''), []);
+});
 
 const receipt = (id, date, total, status = 'approved') => ({id, purchased:date, total, status, shop:'Перекрёсток',
   items:[{name:'Яблоки 1 кг', unit:'шт', total:total-50, unit_price:total-50, category:'Продукты'}]});

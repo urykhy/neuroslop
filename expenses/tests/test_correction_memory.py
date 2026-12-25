@@ -18,11 +18,12 @@ class CorrectionMemoryTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.store = Store(temp.name)
 
-    def draft(self, name=RAW_NAME, shop=SHOP, price=13999):
+    def draft(self, name=RAW_NAME, shop=SHOP, price=13999, size=None):
         rid = str(uuid4())
         self.store.ingest(rid, BytesIO(b'\xff\xd8\xffmock-photo'))
         data = dict(shop=shop, purchased='2026-12-14T20:05', total=price,
-                    items=[dict(name=name, quantity='1', unit='шт', unit_price=price, total=price, category='Другое')])
+                    items=[dict(name=name, quantity='1', unit='шт', unit_price=price, total=price,
+                                package_size=size, category='Другое')])
         self.assertTrue(self.store.process_next(lambda path: (data, name)))
         return rid
 
@@ -55,6 +56,13 @@ class CorrectionMemoryTest(unittest.TestCase):
         self.approve(old, category='Продукты')
         suggestion = next(iter(self.store.detail(new)['suggestions'].values()))
         self.assertEqual(suggestion, dict(name=RAW_NAME, category='Продукты', kind='exact'))
+
+    def test_legacy_pack_in_title_matches_only_same_separate_size(self):
+        self.approve(self.draft('Cns Багет чесночный 158г'), name='Багет чесночный')
+        for grams in (158, 180):
+            rid = self.draft('СПз Багет чесночный', size=dict(amount=grams, unit='г'))
+            hints = self.store.detail(rid)['suggestions']
+            self.assertEqual([s['name'] for s in hints.values()], ['Багет чесночный'] if grams == 158 else [])
 
     def test_conflict_blocks_guess_and_deleted_examples_are_removed(self):
         old = self.draft()

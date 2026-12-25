@@ -213,6 +213,84 @@ def as_kopecks(value):
     return int(Decimal(value.replace(',', '.')) * 100)
 
 
+def repeated_price_table(text, total):
+    """Recover a table with a damaged header but intact price × count rows."""
+    if not total:
+        return []
+    header = re.search(r'(?im)скидка\s+цена\s+кол-во\s+итого\s*$', text)
+    if not header:
+        return []
+    items = []
+    name = ''
+    for line in text[header.end():].splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if re.match(r'итог|наличными|безналичными', line, re.I):
+            break
+        if not name:
+            name = line
+            continue
+        # A broken amount at the right edge is usable only if the pre-discount
+        # price agrees with the net price AND the entire table balances.
+        compact = re.sub(r'\s*([.,*])\s*', r'\1', line)
+        match = re.search(fr'({AMOUNT})\*(\d{{1,4}})\s+(?:шт|wt|wr)\s+({AMOUNT})$', compact, re.I)
+        if not match or not re.search('[а-яa-z]{2}', name, re.I):
+            return []
+        price, count, amount = as_kopecks(match[1]), int(match[2]), as_kopecks(match[3])
+        if not price or not count:
+            return []
+        if price * count != amount:
+            if compact[:match.start()].split()[-1:] != [match[1]]:
+                return []
+            amount = price * count
+        if re.search(r'(?:\[[мm]\+?\]|\([мm]\))$', name, re.I):
+            name = re.sub(r'\s*(?:\[[мm]\+?\]|\([мm]\))$', '', name, flags=re.I)
+            name = re.sub(r'^\d{4}(?=[а-яa-z])', '', name, flags=re.I)
+        name = re.sub(r'(?<=\d)r$', 'г', name, flags=re.I)
+        size = ocr_package_size(name)
+        name = without_ocr_measure(name, size)
+        # The thermal print frequently merges Ж/М into Я/Н. Require both
+        # the brand and mineral-water descriptor, not just a fuzzy prefix.
+        if re.search(r'\bбор[жяи]о[мн]и\s+мин\s*\.\s*гидрокар\.?$', name, re.I):
+            name = 'Вода боржоми'
+        items.append(dict(name=name[:250], quantity=str(count), unit='шт', unit_price=price,
+                          total=amount, package_size=size, category='Другое'))
+        name = ''
+    return items if not name and sum(i['total'] for i in items) == total else []
+
+
+def single_tablet_item(gray, page, sparse, total, work, run):
+    """Read a combination dose separately from the tightly spaced price row."""
+    if not total or not (sale := re.search(r'(?im)^1\s+шт\.?\s*=\s*(\d+[.,]\d{2})\s*$', sparse)):
+        return [], ''
+    if as_kopecks(sale[1]) != total:
+        return [], ''
+    labels = [line for line in page if re.match(r'^[А-ЯЁа-яё-]+\s+ТАБЛ\.П\.[О0]\.', line.text, re.I)]
+    if len(labels) != 1:
+        return [], ''
+    drug, form = labels[0].words[:2]
+    x, y, h = drug.x, drug.y, drug.height
+    left, right = form.right + round(h * .25), gray.width - round(h * 1.85)
+    if right <= left or h < 10:
+        return [], ''
+    margin = round(.075 * h)
+    path = work / 'dose.png'
+    for angle in (0, 2.4, -2.4):
+        rotated = gray.rotate(angle, center=(x, y), resample=Image.Resampling.BICUBIC, fillcolor=255)
+        strip = rotated.crop((left, y - margin, right, y + h + margin))
+        ImageOps.expand(strip, 15, 255).save(path)
+        dose = run([str(path), 'stdout', '-l', 'rus', '--psm', '7', '-c',
+                    'tessedit_char_whitelist=0123456789МГ+.,']).rstrip(' .,\n')
+        # Trailing digits are the tablet count in a box, not purchased units.
+        match = re.fullmatch(r'(\d{1,3})МГ\+(\d{1,3})МГ\d{0,3}', dose)
+        if match:
+            name = f'{drug.text.capitalize()}, таблетки, {match[1]}+{match[2]}мг'
+            return [dict(name=name, quantity='1', unit='шт', unit_price=total, total=total,
+                         package_size=None, category='Другое')], dose
+    return [], ''
+
+
 def numeric_item(values):
     """Return only arithmetic-consistent combinations; preserve uncertain rows as drafts."""
     units, amounts, quantities = Counter(), Counter(), Counter()

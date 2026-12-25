@@ -5,8 +5,8 @@ import unittest
 
 from ledger import ocr, parse_receipt
 from package_measure import ocr_package_size, package_size, without_ocr_measure
-from receipt_blocks import evidence_rows, expression, join_wrapped, proofread_name
-from receipt_layout import Line, Word, numeric_item, pair_rows, preferred_size
+from receipt_blocks import confirmed_payment, evidence_rows, expression, join_wrapped, proofread_name
+from receipt_layout import Line, Word, numeric_item, pair_rows, preferred_size, repeated_price_table
 from receipt_split_columns import split_values
 
 
@@ -15,6 +15,61 @@ def line(text, y):
 
 
 class ReceiptLayoutTest(unittest.TestCase):
+    def test_payment_requires_matching_footer_and_column_at_same_height(self):
+        footer = [line('КИ? =410, 50', 100)]
+        self.assertTrue(confirmed_payment(footer, [(115, 41050)], 30, 41050))
+        self.assertFalse(confirmed_payment(footer, [(155, 41050)], 30, 41050))
+        self.assertFalse(confirmed_payment(footer, [(115, 41050)], 30, 41000))
+        self.assertFalse(confirmed_payment(footer, [(115, 41000)], 30, 41050))
+        self.assertFalse(confirmed_payment([line('410.50', 100)], [(115, 41050)], 30, 41050))
+        self.assertFalse(confirmed_payment([line('410.50*1 ШТ. =410.50', 100)], [(115, 41050)], 30, 41050))
+
+    def test_folded_block_photo(self):
+        photo = Path(__file__).resolve().parents[1] / 'IMG_20261226_155103.jpg'
+        if not photo.is_file() or not which('tesseract'):
+            self.skipTest('Original photo and Tesseract rus+eng are needed for the OCR regression')
+        result, _ = ocr(photo)
+        self.assertEqual(result['shop'], 'АРГО')
+        self.assertEqual(result['purchased'], '2026-12-26T15:42')
+        self.assertEqual(result['total'], 185700)
+        expected = [13000, 12000, 15500, 23500, 28000, 600, 7500, 28500, 15000, 19600, 9500, 5500, 7500]
+        items = result['items']
+        self.assertEqual([i['total'] for i in items], expected)
+        self.assertEqual([i['unit_price'] for i in items], expected)
+        self.assertEqual([i['quantity'] for i in items], ['1'] * len(expected))
+        for item, word in zip(items, ('капуста', 'сметана', 'нектар', 'вода', 'сыр', 'пакет', 'хлеб',
+                                      'кешью', 'сыр', 'вареники', 'halls', 'fruit-tella', 'skittles')):
+            self.assertIn(word, item['name'].lower())
+        self.assertEqual(items[0]['package_size'], dict(amount=450, unit='г'))
+        self.assertEqual(items[2]['package_size'], dict(amount=1000, unit='мл'))
+
+    def test_damaged_table_requires_price_confirmation_and_balanced_total(self):
+        text = 'Скидка Цена Кол-во Итого\nХлеб\nНАС 10% 85.99 85 .99*1 Шт 85.93\nИТОГ:'
+        self.assertEqual(repeated_price_table(text, 8599)[0]['total'], 8599)
+        self.assertEqual(repeated_price_table(text, 8593), [])
+        self.assertEqual(repeated_price_table(text.replace('85.99', '95.99'), 8599), [])
+
+    def test_damaged_discount_header_photo(self):
+        photo = Path(__file__).resolve().parents[1] / 'IMG_20261225_195948.jpg'
+        if not photo.exists() or not which('tesseract'):
+            self.skipTest('Original photo and Tesseract rus+eng are needed for the OCR regression')
+        receipt, _ = ocr(photo)
+        items = receipt['items']
+        self.assertEqual(receipt['total'], 298187)
+        self.assertEqual([i['total'] for i in items], [18999, 35999, 46999, 26999, 40999, 8599, 9799,
+                                                      13999, 35999, 31999, 18999, 7599, 1199])
+        self.assertEqual(items[0]['name'], 'Вода боржоми')
+        self.assertEqual(items[0]['package_size'], dict(amount=750, unit='мл'))
+
+    def test_combination_tablets_photo(self):
+        photo = Path(__file__).resolve().parents[1] / 'IMG_20261225_195952.jpg'
+        if not photo.exists() or not which('tesseract'):
+            self.skipTest('Original photo and Tesseract rus+eng are needed for the OCR regression')
+        receipt, _ = ocr(photo)
+        self.assertEqual(receipt['total'], 435400)
+        self.assertEqual([(i['name'], i['quantity'], i['unit_price'], i['total']) for i in receipt['items']],
+                         [('Зенон, таблетки, 10+10мг', '1', 435400, 435400)])
+
     def test_positions_pair_wrapped_name_and_stop_at_footer(self):
         words = [line('НДС 10% 179.99 169.99*2', 185), line('СКИДКА НА ЧЕК 20.00', 225),
                  line('Сыр', 103), line('с томатами 150Г', 145),
@@ -134,6 +189,7 @@ class ReceiptLayoutTest(unittest.TestCase):
         self.assertEqual([item['total'] for item in result['items']], expected)
         self.assertEqual([item['quantity'] for item in result['items']], ['1'] * len(expected))
         self.assertEqual(result['total'], 122200)
+        self.assertEqual(result['purchased'], '2026-12-15T09:08')
         self.assertIn('Item block OCR', raw)
         self.assertEqual(result['items'][0]['name'].lower(),
                          'baker house постный продукт хлебцы итальянские с розмарином, чесноком и морской солью')

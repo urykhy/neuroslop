@@ -4,7 +4,8 @@
   import { ArrowDownRight, ArrowUpRight, Camera, ChartNoAxesCombined, ChevronLeft, ChevronRight, CircleHelp,
     Clock3, CloudOff, LayoutDashboard, ReceiptText, Search, Settings, ShoppingBasket, Target, Plus, X, Wifi, Wallet, Trash2 } from 'lucide-svelte';
   import { api, android, native } from './api.js';
-  import { rub as formatRub, localSearch, monthKey, moveMonth, monthLabel, percent, report, productHistory, newId, unitRate, packageKey } from './model.js';
+  import { rub as formatRub, localSearch, knownGoods, monthKey, moveMonth, monthLabel, percent, report, productHistory, newId, unitRate, packageKey } from './model.js';
+  import GoodName from './GoodName.svelte';
   import { localeFor, readLanguage, storeLanguage, translate, translateMessage, categoryName, unitName } from './i18n.js';
 
   const nav = [{id:'overview', title:'Overview', icon:LayoutDashboard}, {id:'receipts', title:'Receipts', icon:ReceiptText},
@@ -36,6 +37,7 @@
   const productKey = (item) => `${item.name.toLowerCase()}\0${item.unit}\0${packageKey(item.package_size)}`;
   let openProductKey = $derived(product ? productKey(product) : null);
   let stats = $derived(report(receipts, month));
+  let goods = $derived(knownGoods(receipts, selected?.id));
   let thisMonth = $derived(report(receipts, monthKey(new Date())));
   let change = $derived(percent(stats.total, stats.baseline));
   let pending = $derived(receipts.filter(r => r.status !== 'approved').length);
@@ -351,7 +353,10 @@
           {#each selected.items as item, i}
             {@const suggested = suggestionFor(item)}
             {@const rate = unitRate(item)}
-            <div class="item" class:needs-review={Boolean(item.ocr_warning || item.package_warning)}><div class="item-title"><label><span class="item-number">{t('Item {n}', {n:i+1})}</span><input bind:value={item.name} required maxlength="250"/></label><button type="button" class="icon" aria-label={t('Remove item {n}', {n:i+1})} onclick={() => selected.items.splice(i,1)}><Trash2 size={16}/></button></div>
+            <div class="item" class:needs-review={Boolean(item.ocr_warning || item.package_warning)}><div class="item-title">
+              <GoodName bind:name={item.name} {goods} shop={selected.shop} label={t('Item {n}', {n:i+1})}
+                heading={t('Previously purchased')} {category} choose={(good) => applySuggestion(item, good)}/>
+              <button type="button" class="icon" aria-label={t('Remove item {n}', {n:i+1})} onclick={() => selected.items.splice(i,1)}><Trash2 size={16}/></button></div>
             {#if online && suggested}<div class="correction-suggestion"><div><small>{t(suggested.kind === 'exact' ? 'From previous receipts at this store' : 'Similar item — check the photo')}</small><strong>{suggested.name}</strong><span>{category(suggested.category)}</span></div><button class="secondary" type="button" onclick={() => applySuggestion(item,suggested)}>{t('Apply')}</button></div>{/if}
             <div class="item-fields"><label>{t('Qty')}<input bind:value={item.quantity} inputmode="decimal" required/></label><label>{t('Unit')}<input bind:value={item.unit} maxlength="16"/></label><label>{t('Price, ₽')}<input type="number" min="0" step="0.01" value={rubValue(item.unit_price)} oninput={(e) => item.unit_price = asMoney(e)} required/></label><label>{t('Amount, ₽')}<input type="number" min="0" step="0.01" value={rubValue(item.total)} oninput={(e) => item.total = asMoney(e)} required/></label><label>{t('Category')}<select bind:value={item.category}>{#each categories as c}<option value={c}>{category(c)}</option>{/each}</select></label></div>
             <div class="package-fields"><label>{t('Pack size')}<input type="number" min="1" max="100000" step="1" inputmode="numeric" value={item.package_size?.amount ?? ''} oninput={(e) => changePackage(item,e.currentTarget.valueAsNumber,item.package_size?.unit || item.measure_unit || 'г')}/></label><label>{t('Pack unit')}<select value={item.package_size?.unit || item.measure_unit || 'г'} onchange={(e) => changePackage(item,item.package_size?.amount,e.currentTarget.value)}><option value="г">{unit('г')}</option><option value="мл">{unit('мл')}</option></select></label>{#if rate}<small>{rub(rate.price)} / {unit(rate.unit)}</small>{/if}</div>

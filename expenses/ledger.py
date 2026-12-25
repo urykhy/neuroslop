@@ -17,13 +17,13 @@ from uuid import UUID, uuid4
 
 import cherrypy as cp
 import pymorphy3
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 import zxingcpp
 
 from correction_memory import add_origins, record_review, suggestions
 from package_measure import ocr_package_size, package_size, validate_size, without_ocr_measure
 from receipt_blocks import block_items, text_items
-from receipt_layout import header_geometry, layout_items, read_lines
+from receipt_layout import header_geometry, layout_items, read_lines, repeated_price_table, single_tablet_item
 from receipt_split_columns import split_column_items
 
 
@@ -120,6 +120,23 @@ def fiscal_qr(image):
     return {}
 
 
+def balances(items, total):
+    if not items or total is None or any(i['total'] is None for i in items):
+        return False
+    return sum(i['total'] for i in items) == total
+
+
+def footer_date(image, work, run):
+    """Recover faint timestamps in the fiscal details beside the QR code."""
+    w, h = image.size
+    crop = ImageOps.grayscale(image.crop((0, min(h - 1, round(h * .8)), round(w * .6), h)))
+    background = crop.filter(ImageFilter.GaussianBlur(max(2, w / 150)))
+    ink = ImageChops.subtract(crop, background, offset=128).point(lambda v: 255 if v > 117 else 0)
+    path = work / 'footer.png'
+    ImageOps.expand(ink, 20, 255).save(path)
+    return run([str(path), 'stdout', '-l', 'rus', '--psm', '6'])
+
+
 def ocr(path):
     def run(args):
         return subprocess.run(['tesseract', *args],
@@ -143,7 +160,7 @@ def ocr(path):
         for photo, name in ((original, 'plain'), (prepared, 'enhanced')):
             run([str(photo), str(work / name), '-l', 'rus+eng', '--psm', '4', 'txt', 'tsv'])
         plain, enhanced = ((work / f'{name}.txt').read_text() for name in ('plain', 'enhanced'))
-        page = read_lines((work / 'plain.tsv').read_text())
+        plain_page = page = read_lines((work / 'plain.tsv').read_text())
         if not header_geometry(page):
             page = read_lines((work / 'enhanced.tsv').read_text())
         try:
@@ -159,57 +176,79 @@ def ocr(path):
                 sparse = run([str(original), 'stdout', '-l', 'rus+eng', '--psm', '11'])
             except (subprocess.SubprocessError, OSError):
                 logging.warning('Sparse OCR failed for %s', path.name)
+        sparse_read = parse_receipt(sparse)
         block_rows, block_text, block_total = [], '', None
-        known_total = qr.get('total') or headline['total'] or alternate['total']
+        known_total = qr.get('total') or headline['total'] or alternate['total'] or sparse_read['total']
+        if not positioned:
+            for source_text in (plain, enhanced):
+                positioned = repeated_price_table(source_text, known_total)
+                if positioned:
+                    break
+        if not positioned and not headline['items'] and not alternate['items']:
+            try:
+                positioned, name_text = single_tablet_item(gray, plain_page, sparse, known_total, work, run)
+            except (subprocess.SubprocessError, OSError):
+                logging.warning('Tablet OCR failed for %s', path.name, exc_info=True)
         candidates = [positioned, headline['items'], alternate['items']]
-        reconciled = known_total is not None and any(
-            rows and all(i['total'] is not None for i in rows) and sum(i['total'] for i in rows) == known_total
-            for rows in candidates)
+        reconciled = any(balances(rows, known_total) for rows in candidates)
         if not reconciled and not positioned:
             try:
                 block_rows, block_text, block_total = block_items(gray, work, run, morphology().word_is_known)
             except (subprocess.SubprocessError, OSError):
                 logging.warning('Item block OCR failed for %s', path.name, exc_info=True)
         split_rows, split_text = [], ''
-        if not reconciled and not positioned and not (
-                (known_total is not None or block_total is not None) and block_rows
-                and sum(i['total'] for i in block_rows) == (known_total if known_total is not None else block_total)):
+        if not reconciled and not positioned and not balances(block_rows, known_total or block_total):
             try:
                 split_rows, split_text = split_column_items(gray, work, run, morphology().word_is_known,
                                                             '\n'.join((plain, enhanced, sparse)), known_total)
             except (subprocess.SubprocessError, OSError):
                 logging.warning('Split-column OCR failed for %s', path.name, exc_info=True)
+            if block_rows and not split_rows:
+                try:
+                    rows, raw, total = block_items(gray, work, run, morphology().word_is_known, folded=True)
+                    if balances(rows, known_total or total):
+                        block_rows, block_text, block_total = rows, raw, total
+                except (subprocess.SubprocessError, OSError):
+                    logging.warning('Folded receipt OCR failed for %s', path.name, exc_info=True)
+        date_text = ''
+        if not (qr or headline['purchased'] or alternate['purchased'] or sparse_read['purchased']):
+            try:
+                date_text = footer_date(image, work, run)
+            except (subprocess.SubprocessError, OSError):
+                logging.warning('Footer OCR failed for %s', path.name, exc_info=True)
     result = headline
     text = plain + '\n\n--- Enhanced OCR ---\n' + enhanced
     for key in ('shop', 'total', 'purchased'):
         if result[key] in ('', None):
             result[key] = alternate[key]
-    if len(alternate['items']) > len(result['items']):
-        result['items'] = alternate['items']
+    # Prefer an exact reconciliation to a longer but incomplete pass. On a
+    # tie keep the positioned read, which also has package and warning data.
+    result['items'] = max(candidates, key=lambda rows: (balances(rows, known_total), len(rows)))
     if sparse:
-        alternate = parse_receipt(sparse)
         for key in ('shop', 'total', 'purchased'):
             if result[key] in ('', None):
-                result[key] = alternate[key]
-        if alternate['total'] is not None and f'{alternate["total"] / 100:.2f}' in plain:
-            result['total'] = alternate['total']
+                result[key] = sparse_read[key]
+        if sparse_read['total'] is not None and f'{sparse_read["total"] / 100:.2f}' in plain:
+            result['total'] = sparse_read['total']
         text += '\n\n--- Sparse OCR ---\n' + sparse
-    if positioned and len(positioned) >= len(result['items']):
-        result['items'] = positioned
+    if result['items'] is positioned and name_text:
         text = '--- Item column OCR ---\n' + name_text + '\n\n--- Full receipt OCR ---\n' + text
     if block_text:
         recovered = parse_receipt(block_text)
         for key in ('shop', 'total', 'purchased'):
             if result[key] in ('', None):
                 result[key] = recovered[key]
-        if result['total'] is None:
+        if block_total is not None and known_total is None:
             result['total'] = block_total
-        if block_rows and len(block_rows) >= len(result['items']):
+        if block_rows and (balances(block_rows, known_total or block_total) or len(block_rows) >= len(result['items'])):
             result['items'] = block_rows
         text = '--- Item block OCR ---\n' + block_text + '\n\n--- Full receipt OCR ---\n' + text
     if split_rows and (known_total is not None or len(split_rows) >= len(result['items'])):
         result['items'] = split_rows
         text = '--- Split-column OCR ---\n' + split_text + '\n\n--- Full receipt OCR ---\n' + text
+    if date_text and not result['purchased']:
+        result['purchased'] = parse_receipt(date_text)['purchased']
+        text += '\n\n--- Footer OCR ---\n' + date_text
     result.update(qr)
     return result, text
 

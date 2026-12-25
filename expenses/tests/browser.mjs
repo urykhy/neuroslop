@@ -75,6 +75,17 @@ try {
   const firstItem = editor.getByLabel('Товар 1', {exact:true});
   assert.notEqual(await firstItem.inputValue(), 'Яблоки красные 1 кг');
   const unitPrice = await editor.getByLabel('Цена, ₽').first().inputValue();
+  await firstItem.fill('ябл');
+  const known = editor.getByRole('option', {name:/Яблоки красные 1 кг/});
+  await known.waitFor();
+  await firstItem.press('Escape');
+  await known.waitFor({state:'hidden'});
+  assert.equal(await firstItem.inputValue(), 'ябл');
+  await firstItem.press('ArrowDown');
+  await firstItem.press('Enter');
+  assert.equal(await firstItem.inputValue(), 'Яблоки красные 1 кг');
+  await firstItem.fill('ябл');
+  await firstItem.press('Escape');
   await apply.click();
   assert.equal(await firstItem.inputValue(), 'Яблоки красные 1 кг');
   assert.equal(await editor.getByLabel('Цена, ₽').first().inputValue(), unitPrice);

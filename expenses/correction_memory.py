@@ -6,6 +6,8 @@ import re
 import unicodedata
 from uuid import uuid4
 
+from package_measure import ocr_package_size, without_ocr_measure
+
 
 def key(text):
     # Keep punctuation and digits: a decimal point or size can identify a product.
@@ -18,6 +20,12 @@ MARKERS = re.compile(r'(\d+(?:[.,]\d+)*)\s*(%|(?:кг|мл|мг|шт|г|л|kg|ml
 
 def numeric_markers(source):
     return tuple((number.replace(',', '.'), unit) for number, unit in MARKERS.findall(source))
+
+
+def product_spelling(source):
+    # Thermal printers use dots both between words and inside abbreviations.
+    # Compare spelling only after checking numeric markers independently.
+    return re.sub(r'[\s.,№]+', '', source).translate(str.maketrans('acenkopx', 'асепкорх'))
 
 
 def add_origins(items):
@@ -44,10 +52,15 @@ def suggestions(db, receipt):
     ''', (key(receipt['shop']), receipt['id'])):
         examples[source][(name, category)] = bool(corrected)
     by_markers = defaultdict(list)
+    by_pack = defaultdict(list)
     for source in examples:
         by_markers[numeric_markers(source)].append(source)
+        # Older drafts still included the package in the OCR title.
+        if size := ocr_package_size(source):
+            title = without_ocr_measure(source, size)
+            by_pack[size['amount'], size['unit'], numeric_markers(title)].append((source, title))
 
-    def match(source):
+    def match(source, size):
         if source in examples:
             # A conflicting exact match should never fall through to a fuzzy guess.
             choices = examples[source]
@@ -55,10 +68,18 @@ def suggestions(db, receipt):
         if len(source) < 10:
             return None
         matches = {}
-        for example in by_markers[numeric_markers(source)]:
-            if len(example) < 10 or abs(len(source) - len(example)) > max(len(source), len(example)) * .2:
+        markers = numeric_markers(source)
+        candidates = [(s, s) for s in by_markers[markers]]
+        if size:
+            candidates.extend(by_pack[size['amount'], size['unit'], markers])
+        spelling = product_spelling(source)
+        for example, title in candidates:
+            if len(title) < 10:
                 continue
-            score = SequenceMatcher(None, source, example, autojunk=False).ratio()
+            other = product_spelling(title)
+            if abs(len(spelling) - len(other)) > max(len(spelling), len(other)) * .2:
+                continue
+            score = SequenceMatcher(None, spelling, other, autojunk=False).ratio()
             if score < .88:
                 continue
             for target, corrected in examples[example].items():
@@ -74,7 +95,7 @@ def suggestions(db, receipt):
     for item in receipt['items']:
         if not item.get('ocr_id'):
             continue
-        candidate = match(key(item['ocr_name']))
+        candidate = match(key(item['ocr_name']), item.get('package_size'))
         if candidate:
             (name, category), kind = candidate
             if name != item['name'] or category != item['category']:

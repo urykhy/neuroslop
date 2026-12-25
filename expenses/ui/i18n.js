@@ -126,6 +126,7 @@ const RU = {
   'From previous receipts at this store': 'Из прошлых чеков этого магазина',
   'Similar item — check the photo': 'Похожая позиция — сверьте по фото',
   'Apply': 'Применить',
+  'Previously purchased': 'Покупали раньше',
   'Qty': 'Кол-во',
   'Unit': 'Ед.',
   'Price, ₽': 'Цена, ₽',

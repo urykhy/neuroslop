@@ -37,6 +37,44 @@ export function localSearch(receipts, query) {
   });
 }
 
+export function knownGoods(receipts, editingId) {
+  const goods = new Map();
+  for (const receipt of receipts) {
+    if (receipt.status !== 'approved' || receipt.id === editingId) continue;
+    for (const {name, category} of receipt.items) {
+      const key = normalize(name);
+      if (!key) continue;
+      const id = `${key}\0${category}`;
+      if (!goods.has(id)) goods.set(id, {name, category, key, tokens:words(key), shops:new Set()});
+      goods.get(id).shops.add(normalize(receipt.shop));
+    }
+  }
+  return [...goods.values()];
+}
+
+export function goodHints(goods, query, shop) {
+  const terms = words(query);
+  if (!terms.length) return [];
+  const key = normalize(query), store = normalize(shop);
+  const matches = [];
+  for (const good of goods) {
+    if (good.key === key) continue;
+    let score = 0, matched = 0, distinctive = false;
+    for (const term of terms) {
+      if (good.tokens.some(w => w.startsWith(term))) {
+        score += 2;
+        if (term.length >= 5 && /^[а-яa-z]+$/.test(term) && good.tokens.includes(term)) distinctive = true;
+      } else if (!/^\d+$/.test(term) && good.tokens.some(w => close(term, w))) score++;
+      else continue;
+      matched++;
+    }
+    // Let a distinctive word survive stray OCR codes and abbreviations.
+    if (matched < terms.length && !(terms.length > 2 && distinctive)) continue;
+    matches.push({good, score:score * 4 + (good.key.startsWith(key) ? 2 : 0) + Number(good.shops.has(store))});
+  }
+  return matches.sort((a,b) => b.score - a.score).slice(0, 4).map(m => m.good);
+}
+
 export const monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 export const dateOfMonth = (key) => new Date(`${key}-01T12:00:00`);
 export const moveMonth = (key, n) => {const d = dateOfMonth(key); d.setMonth(d.getMonth() + n); return monthKey(d);};
