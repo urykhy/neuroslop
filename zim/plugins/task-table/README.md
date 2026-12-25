@@ -1,6 +1,6 @@
 # Task Table for Zim
 
-A read-only, sortable view of notebook checkboxes for Zim 0.76.3. It needs no
+A sortable view of notebook checkboxes with editable priorities for Zim 0.76.3. It needs no
 build or extra runtime beyond Zim and GTK.
 
 ```sh
@@ -12,7 +12,7 @@ choose **View → Task Table**.
 
 - Use one case-insensitive search field for task titles, comments, and page names.
   Results update after a short typing pause; press **Enter** to apply immediately.
-  The filter row above the grid also offers project, status, tag, and date filters. The
+  The filter row above the grid also offers priority, project, status, tag, and date filters. The
   Tags field matches and suggests tags case-insensitively. Separate tags with commas
   (for example `basic_client, cron`) to require a match for every entry. Filters combine,
   and **Clear Filters** resets them. Resize columns or scroll sideways and the
@@ -28,6 +28,14 @@ choose **View → Task Table**.
 - Click a task's star cell or select a task and press **Space** to toggle its
   star. Open **Starred Tasks** from the same menu to see your stars. Stars and
   saved searches are stored locally; they never modify the wiki pages.
+- Click a **Priority** cell to set **A**, **B**, **C**, or **No priority** (default).
+  With the grid focused, press **A**, **B**, **C**, or **0** to clear. These edits
+  immediately save the wiki page through Zim. A plain suffix such as `(A)` in
+  `[ ] Review changes (A)` is shown in the Priority column instead of the title.
+  Save pending edits in Zim first. If the page changed externally, refresh before editing.
+- Click the **Priority** header to sort within each group of siblings, with blanks
+  last. Check one or more priorities in the filter above it, including **No priority**
+  for blank cells. Uncheck all to show every priority. Saved searches remember these choices.
 - Checkboxes are tasks; indented checkboxes are subtasks. Adjacent plain or
   numbered bullets are comments, including bullets at the task's indentation.
   Select a row to read full comments, or double-click to open the source page
@@ -52,11 +60,11 @@ choose **View → Task Table**.
   subpages are indexed and shown. Leave **Project roots** blank to index the
   whole notebook and use the automatic grouping rule.
 - **Updated** tracks a task's own saved wiki changes, including its status,
-  title, and comments. Existing rows start without a date; the plugin cannot
+  title, priority, and comments. Existing rows start without a date; the plugin cannot
   recover prior row history from wiki files. Ambiguous identical rows may have
   blank dates rather than inherit another row's timestamp.
 
-The table never writes to the wiki pages. Timestamp snapshots live in a
+Only priority edits write to wiki pages. Timestamp snapshots live in a
 per-notebook database under `${XDG_DATA_HOME:-$HOME/.local/share}/zim/task-table`.
 Task Table scans saved Zim pages, including pages Zim hasn't indexed yet, and
 follows Zim's background updates. Use **Refresh** to rescan the notebook.

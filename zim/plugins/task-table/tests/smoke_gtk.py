@@ -1,9 +1,10 @@
-"""Index realistic pages and use the read-only table in Zim 0.76.3."""
+"""Index realistic pages and exercise Task Table in Zim 0.76.3."""
 
 from pathlib import Path as FilePath
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
+import cairo
 import zim
 from zim.gui.actionextension import populate_toolbar_with_actions
 from zim.gui.mainwindow import MainWindow
@@ -12,7 +13,7 @@ from zim.newfs import LocalFolder
 from zim.notebook import Notebook, Path, init_notebook
 from zim.plugins import PluginManager, find_extension
 
-from gi.repository import GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk
 from zim.plugins.task_table_zim import TaskIndex, TaskTableExtension
 from zim.plugins.task_table_zim.model import project_and_tags
 
@@ -63,14 +64,23 @@ def exercise(folder):
     table = extension.table
     pump_until(lambda: table.summary.get_text() == '3 of 3 tasks')
     assert table.summary.get_text() == '3 of 3 tasks'
+    page.set_modified(True)
+    try:
+        index.set_priority(PAGE, index.pages[PAGE], 0, 'A')
+    except ValueError as error:
+        assert 'Save' in str(error)
+    else:
+        raise AssertionError('Accepted an edit on an unsaved page')
+    finally:
+        page.set_modified(False)
     table.resize(720, 390)
     table.move(90, 110)
     pump_until(lambda: table.get_position() == (90, 110))
     assert [column.get_title() for column in table.tree.get_columns()] == [
-        '★', 'Project', 'Tags', 'Task', 'Status', 'Updated', 'Comments']
-    task_column, task_cell = table.filter_cells[3]
+        '★', 'Priority', 'Project', 'Tags', 'Task', 'Status', 'Updated', 'Comments']
+    task_column, task_cell = table.filter_cells[4]
     task_column.set_fixed_width(270)
-    _next_column, next_cell = table.filter_cells[4]
+    _next_column, next_cell = table.filter_cells[5]
     pump_until(lambda: (table.filter_row.child_get_property(next_cell, 'x')
                         - table.filter_row.child_get_property(task_cell, 'x')) == 270)
     table.grid_scroll.set_value(120)
@@ -126,11 +136,26 @@ def exercise(folder):
     assert not buffer.get_iter_at_mark(buffer.get_insert()).has_tag(highlighted)
 
     table._toggle_star(child)
+    target = table._priority_target(child)
+    index.set_priority(*target, 'A')
+    assert page.source_file.read() == saved.replace('Child task', 'Child task (A)')
+    assert 'Child task (A)' in buffer.get_text(*buffer.get_bounds(), False)
+    pump_until(lambda: index.idle is None)
+    try:
+        index.set_priority(*target, 'B')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Accepted a stale edit')
     starred, _separator, save_search = table.search_menu.get_popup().get_children()
     starred.activate()
     assert table.summary.get_text() == '1 of 3 tasks'
     assert table.model[table.model.iter_children(table.model.get_iter_first())][10] == '★'
     table.tags.set_text('cron')
+    table.priority_choices['B'].set_active(True)
+    assert table.found == 0
+    table.priority_choices['A'].set_active(True)
+    assert table.found == 1
 
     def answer_search(response):
         def respond():
@@ -147,9 +172,11 @@ def exercise(folder):
     assert not index.ui.get('searches')
     answer_search(Gtk.ResponseType.OK)
     assert index.ui['searches']['Starred cron']['tags'] == 'cron'
+    assert index.ui['searches']['Starred cron']['priorities'] == ['A', 'B']
     table._clear_filters(None)
     next(item for item in table.search_menu.get_popup().get_children() if item.get_label() == 'Starred cron').activate()
     assert table.tags.get_text() == 'cron' and table.starred_only
+    assert table._priorities() == ['A', 'B']
     assert table.summary.get_text() == '1 of 3 tasks'
     table.model.set_sort_column_id(0, Gtk.SortType.DESCENDING)
     header = window.get_titlebar()
@@ -247,7 +274,7 @@ def exercise(folder):
     reopened = extension.table
     assert reopened.get_default_size() == (720, 390)
     pump_until(lambda: reopened.get_position() == (90, 110))
-    assert reopened.filter_cells[3][0].get_fixed_width() == 270
+    assert reopened.filter_cells[4][0].get_fixed_width() == 270
     assert not reopened.tags.get_text()
     assert reopened.projects.get_active_id() == 'asio_v2'
     assert reopened.statuses.get_active_id() == 'Open'
@@ -266,9 +293,25 @@ def exercise(folder):
     assert moved not in restored.ui['stars']
 
     long_page = notebook.get_page(Path('CPP:HTTP:Many tasks'))
-    long_page.parse('wiki', ''.join(f'[ ] Task {i:03d}\n' for i in range(100)))
+    markers = [' (B)', ' (C)', ' (A)'] + [''] * 97
+    long_page.parse('wiki', ''.join(f'[ ] Task {i:03d}{marker}\n' for i, marker in enumerate(markers)))
     notebook.store_page(long_page)
     reopened._clear_filters(None)
+    priority_key = reopened.priority_column.get_sort_column_id()
+    reopened.priority_choices[''].set_active(True)
+    assert reopened.found == 97
+    reopened._clear_filters(None)
+    for order, expected in ((Gtk.SortType.ASCENDING, 'ABC'), (Gtk.SortType.DESCENDING, 'CBA')):
+        reopened.model.set_sort_column_id(priority_key, order)
+        assert [row[priority_key] for row in reopened.model][:4] == [*expected, '']
+    reopened.tree.get_selection().select_iter(reopened.model.get_iter_first())
+    event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+    for key, suffix in ((Gdk.KEY_b, ' (B)'), (Gdk.KEY_0, '')):
+        event.keyval = key
+        assert reopened._key_pressed(reopened.tree, event)
+        assert f'[ ] Task 001{suffix}\n' in long_page.source_file.read()
+        pump_until(lambda: restored.idle is None)
+    reopened.model.set_sort_column_id(0, Gtk.SortType.DESCENDING)
     scroller = reopened.tree.get_parent().get_vadjustment()
     pump_until(lambda: scroller.get_upper() - scroller.get_page_size() > 900)
     scroller.set_value(900)
@@ -283,12 +326,16 @@ def exercise(folder):
     renderer = reopened.star_column.get_cells()[0]
     selected_iter = reopened.model.get_iter(selected.get_path())
     reopened.star_column.cell_set_cell_data(reopened.model, selected_iter, False, False)
-    assert renderer.get_property('foreground-set')
-    gold = renderer.get_property('foreground-rgba')
-    assert gold.red > gold.green > gold.blue
+    area = Gdk.Rectangle()
+    area.width = area.height = 44
+    for flags in (Gtk.CellRendererState(0), Gtk.CellRendererState.SELECTED):
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+        renderer.render(cairo.Context(surface), reopened.tree, area, area, flags)
+        pixels = Gdk.pixbuf_get_from_surface(surface, 0, 0, 44, 44).get_pixels()
+        assert bytes.fromhex('c98200ff') in pixels, flags
     reopened._toggle_star(selected_iter)
     reopened.star_column.cell_set_cell_data(reopened.model, selected_iter, False, False)
-    assert not renderer.get_property('foreground-set')
+    assert renderer.get_property('attributes') is None
     window.destroy()
 
 

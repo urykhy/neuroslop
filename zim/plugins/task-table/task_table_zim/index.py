@@ -1,4 +1,4 @@
-"""Per-notebook snapshots; read only saved wiki files."""
+"""Per-notebook snapshots and guarded priority edits."""
 
 from collections import deque
 from dataclasses import asdict
@@ -13,6 +13,7 @@ from xml.etree.ElementTree import ParseError
 
 from gi.repository import GLib
 from zim.config import XDG_DATA_HOME
+from zim.formats import ParseTree
 from zim.formats.wiki import Parser
 from zim.newfs import FileNotFoundError as ZimFileNotFoundError, FileUnicodeError
 from zim.notebook import Path
@@ -20,11 +21,11 @@ from zim.notebook.layout import FILE_TYPE_PAGE_SOURCE, decode_filename
 from zim.notebook.notebook import NotebookExtension
 from zim.signals import SIGNAL_RUN_LAST
 
-from .model import Task, from_xml, with_updates
+from .model import Task, change_priority, from_xml, with_updates
 
 
 LOG = logging.getLogger(__name__)
-EXTRACTION_VERSION = 4  # Reparse older snapshots while preserving row history.
+EXTRACTION_VERSION = 5  # Reparse older snapshots while preserving row history.
 
 
 class TaskIndex(NotebookExtension):
@@ -94,6 +95,30 @@ class TaskIndex(NotebookExtension):
             except sqlite3.Error:
                 LOG.exception('Could not save Task Table settings')
                 self.warning = True
+
+    def set_priority(self, name, record, ordinal, priority):
+        page = self.notebook.get_page(Path(name))
+        if self.notebook.readonly or page.readonly:
+            raise ValueError('This page is read-only.')
+        if page.modified:
+            raise ValueError('Save your changes in Zim before editing priority.')
+        info = FilePath(page.source_file.path).stat()
+        if (self.pages.get(name) is not record or
+                record[1] != [info.st_mtime_ns, info.st_size, EXTRACTION_VERSION]):
+            raise ValueError('Page changed. Refresh the table and try again.')
+        page.check_source_changed()
+        original = page.get_parsetree()
+        if original is None:
+            raise ValueError('Page no longer exists.')
+        xml = change_priority(original.tostring(), ordinal, record[2][ordinal], priority)
+        edited = ParseTree().fromstring(xml)
+        edited.meta.update(original.meta)
+        page.set_parsetree(edited)
+        try:
+            self.notebook.store_page(page)
+        except Exception:
+            page.set_parsetree(original)
+            raise
 
     def set_star(self, page, key, active):
         stars = self.ui.get('stars', {}).copy()

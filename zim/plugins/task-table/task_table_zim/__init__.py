@@ -1,4 +1,4 @@
-"""Task Table, a read-only view over saved Zim checkboxes."""
+"""Task Table, a sortable view over saved Zim checkboxes."""
 
 import gi
 
@@ -49,7 +49,7 @@ class TaskTableAction(ActionClassMethod):
 class TaskTablePlugin(PluginClass):
     plugin_info = {
         'name': 'Task Table',
-        'description': 'Find and filter notebook checkboxes in a read-only table with comments and update dates.',
+        'description': 'Find, filter and prioritize notebook checkboxes in a table with comments and update dates.',
         'author': 'Zim plugin contributors',
     }
     plugin_notebook_properties = (

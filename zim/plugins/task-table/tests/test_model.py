@@ -1,6 +1,6 @@
 import unittest
 
-from model import caseless, from_xml, project_and_tags, with_updates
+from model import caseless, change_priority, from_xml, project_and_tags, with_updates
 
 
 def rows(text):
@@ -8,6 +8,26 @@ def rows(text):
 
 
 class TaskModelTest(unittest.TestCase):
+    def test_priority_round_trip_preserves_markup_and_comments(self):
+        xml = ('<zim-tree><ul><li bullet="unchecked-box"><strong>Task</strong>\n</li>'
+               '<li bullet="*">Comment (A)</li></ul></zim-tree>')
+        original, = from_xml(xml)
+        changed = change_priority(xml, 0, original, 'C')
+        task, = from_xml(changed)
+        self.assertEqual((task.title, task.priority, task.comments), ('Task', 'C', ('Comment (A)',)))
+        self.assertEqual(task.fingerprint, original.fingerprint)
+        self.assertEqual(with_updates([original], [task], 42)[0].updated, 42)
+        changed = change_priority(changed, 0, task, 'B')
+        self.assertEqual(changed, xml.replace('</strong>', '</strong> (B)'))
+        self.assertEqual(change_priority(changed, 0, from_xml(changed)[0], ''), xml)
+        with self.assertRaises(ValueError):
+            change_priority(changed, 0, original, 'A')
+
+    def test_only_plain_trailing_priority_is_recognized(self):
+        for title in ('Task (A) later', 'Task(B)', 'Task (D)', '<link>Task (C)</link>'):
+            task, = rows(f'<ul><li bullet="unchecked-box">{title}</li></ul>')
+            self.assertEqual(task.priority, '')
+
     def test_caseless_matching_handles_unicode_case_and_combining_marks(self):
         cases = [('CAFÉ', 'cafe\u0301'), ('Straße', 'STRASSE'), ('КЛИЕНТ', 'клиент')]
         for first, second in cases:

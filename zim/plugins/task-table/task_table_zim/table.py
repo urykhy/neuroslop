@@ -1,4 +1,4 @@
-"""Read-only GTK task grid and filter controls."""
+"""GTK task grid and filter controls."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -8,10 +8,12 @@ import json
 from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 from zim.notebook import Path
 
-from .model import Task, caseless, project_and_tags
+from .model import PRIORITIES, Task, caseless, project_and_tags
 
 
 TITLE, STATUS, PROJECT, TAGS, UPDATED, COMMENTS, SOURCE, ORDINAL, DATE, FULL_COMMENTS, STAR, STAR_KEY, ELIGIBLE = range(13)
+PRIORITY = 13
+PRIORITY_COLORS = {'A': '#d33434', 'B': '#cc7900', 'C': '#3882cf'}
 TEXT_FILTERS = ('search', 'tags', 'updated')
 CHOICE_FILTERS = ('projects', 'statuses')
 STARRED_SEARCH = 'Starred Tasks'
@@ -91,15 +93,29 @@ class TaskTable(Gtk.Window):
         self.tags.set_completion(completion)
         self.statuses = self._filter('Status')
         self.updated = self._text_filter('Filter dates')
-        controls = {STATUS: self.statuses, PROJECT: self.projects, TAGS: self.tags, UPDATED: self.updated}
+        self.priority_filter = Gtk.MenuButton()
+        self.priority_filter.get_accessible().set_name('Filter priorities')
+        self.priority_filter.connect('focus-in-event', self._reveal_filter)
+        menu = Gtk.Menu()
+        self.priority_choices = {}
+        for value in PRIORITIES:
+            choice = Gtk.CheckMenuItem(label=value or 'No priority')
+            choice.connect('toggled', self._priority_filter_changed)
+            self.priority_choices[value] = choice
+            menu.append(choice)
+        menu.show_all()
+        self.priority_filter.set_popup(menu)
+        controls = {STATUS: self.statuses, PROJECT: self.projects, TAGS: self.tags, UPDATED: self.updated,
+                    PRIORITY: self.priority_filter}
         self.filter_cells = []
         self.filter_layout_idle = 0
 
-        self.model = Gtk.TreeStore(str, str, str, str, str, str, str, int, GObject.TYPE_INT64, str, str, str, bool)
+        self.model = Gtk.TreeStore(str, str, str, str, str, str, str, int, GObject.TYPE_INT64, str, str, str, bool, str)
+        self.model.set_sort_func(PRIORITY, self._compare_priority)
         self.tree = Gtk.TreeView(model=self.model, enable_search=False)
         self.tree.set_grid_lines(Gtk.TreeViewGridLines.BOTH)
         for heading, key, width in (
-            ('★', STAR, 44), ('Project', PROJECT, 116), ('Tags', TAGS, 156),
+            ('★', STAR, 44), ('Priority', PRIORITY, 100), ('Project', PROJECT, 116), ('Tags', TAGS, 156),
             ('Task', TITLE, 300), ('Status', STATUS, 116), ('Updated', UPDATED, 136),
             ('Comments', COMMENTS, 270),
         ):
@@ -108,6 +124,10 @@ class TaskTable(Gtk.Window):
             if key == STAR:
                 renderer.set_properties(xalign=0.5, scale=1.3, weight=Pango.Weight.BOLD)
                 column.set_cell_data_func(renderer, self._style_star)
+            elif key == PRIORITY:
+                self.priority_column = column
+                renderer.set_properties(xalign=0.5, weight=Pango.Weight.BOLD)
+                column.set_cell_data_func(renderer, self._style_priority)
             column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
             column.set_fixed_width(state.get('widths', {}).get(str(key), width))
             column.set_min_width(36 if key == STAR else 90)
@@ -139,8 +159,8 @@ class TaskTable(Gtk.Window):
         self.filter_row.connect('size-allocate', self._queue_filter_layout)
         self.connect('destroy', self._cancel_filter_layout)
         self.tree.connect('row-activated', self._activate)
-        self.tree.connect('button-press-event', self._star_clicked)
-        self.tree.connect('key-press-event', self._star_key_pressed)
+        self.tree.connect('button-press-event', self._cell_clicked)
+        self.tree.connect('key-press-event', self._key_pressed)
         self.tree.get_selection().connect('changed', self._selection_changed)
 
         detail = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN, min_content_height=72)
@@ -197,6 +217,7 @@ class TaskTable(Gtk.Window):
             **{name: getattr(self, name).get_text() for name in TEXT_FILTERS},
             **{name: getattr(self, name).get_active_id() or '' for name in CHOICE_FILTERS},
             'starred': self.starred_only,
+            'priorities': self._priorities(),
         }
 
     def _apply_filters(self, filters):
@@ -215,6 +236,9 @@ class TaskTable(Gtk.Window):
                     combo.set_active_id(value)
                 elif not value:
                     combo.set_active(0)
+            for value, choice in self.priority_choices.items():
+                choice.set_active(value in filters.get('priorities', ()))
+            self._priority_filter_changed()
             self.starred_only = filters.get('starred', False)
             self.search_mode.set_text('★ ' + STARRED_SEARCH if self.starred_only else '')
         finally:
@@ -303,6 +327,14 @@ class TaskTable(Gtk.Window):
     def _root_paths(self):
         notebook = self.index.notebook
         return [notebook.layout.map_page(Path(name))[1].relpath(notebook.folder) for name in self.index.roots]
+
+    def _priorities(self):
+        return [value for value, choice in self.priority_choices.items() if choice.get_active()]
+
+    def _priority_filter_changed(self, *_args):
+        labels = [value or '—' for value in self._priorities()]
+        self.priority_filter.set_label((' '.join(labels) or 'All') + ' ▾')
+        self._populate()
 
     def _filter(self, title):
         combo = Gtk.ComboBoxText()
@@ -462,6 +494,7 @@ class TaskTable(Gtk.Window):
         project = self.projects.get_active_id()
         tag_queries = [term.strip() for term in caseless(self.tags.get_text()).split(',') if term.strip()]
         status = self.statuses.get_active_id()
+        priorities = self._priorities()
         stars = self.index.ui.get('stars', {})
         found = total = 0
         for name, (_record, group, _labels, page_text, rows) in self.search_pages.items():
@@ -474,6 +507,7 @@ class TaskTable(Gtk.Window):
             page_terms = tuple(word for word in query if word not in page_text)
             for ordinal, row in enumerate(rows):
                 if ((not status or row.task.status == status)
+                        and (not priorities or row.task.priority in priorities)
                         and all(any(term in tag for tag in row.tags) for term in tag_queries)
                         and all(word in row.text for word in page_terms)
                         and (not date_query or date_query in row.date)):
@@ -493,6 +527,7 @@ class TaskTable(Gtk.Window):
                     task.title, task.status, group, row.displayed_tags, row.date,
                     ' • '.join(note.strip() for note in task.comments), name, ordinal, task.updated or 0,
                     '\n'.join(task.comments), '★' if row.star_key in starred else '☆', row.star_key, ordinal in eligible,
+                    task.priority,
                 ])
                 parents[ordinal] = handle
                 if restore == (name, ordinal):
@@ -530,7 +565,8 @@ class TaskTable(Gtk.Window):
 
     def _activate(self, _tree, path, _column):
         row = self.model[path]
-        self.open_task(row[SOURCE], row[ORDINAL], row[TITLE])
+        title = row[TITLE] + (f' ({row[PRIORITY]})' if row[PRIORITY] else '')
+        self.open_task(row[SOURCE], row[ORDINAL], title)
 
     @staticmethod
     def _star_keys(tasks):
@@ -567,25 +603,77 @@ class TaskTable(Gtk.Window):
     @staticmethod
     def _style_star(_column, renderer, model, item, _data):
         if model[item][STAR] == '★':
-            renderer.set_property('foreground', STAR_GOLD)
+            # GTK ignores the renderer foreground on selected rows, but honors Pango markup.
+            renderer.set_property('markup', f'<span foreground="{STAR_GOLD}">★</span>')
+        else:
+            renderer.set_property('attributes', None)
+
+    @staticmethod
+    def _compare_priority(model, first, second, _data):
+        a, b = model[first][PRIORITY], model[second][PRIORITY]
+        if a and b:
+            return (a > b) - (a < b)
+        # GTK reverses the result on descending sorts. Keep blanks last either way.
+        direction = -1 if model.get_sort_column_id()[1] == Gtk.SortType.DESCENDING else 1
+        return direction * (bool(b) - bool(a))
+
+    @staticmethod
+    def _style_priority(_column, renderer, model, item, _data):
+        value = model[item][PRIORITY]
+        # GTK overrides foreground with the theme's text color on selected rows.
+        if value:
+            renderer.set_property('foreground', PRIORITY_COLORS[value])
         else:
             renderer.set_property('foreground-set', False)
 
-    def _star_clicked(self, tree, event):
+    def _edit_priority(self, name, record, ordinal, value):
+        if record[2][ordinal].priority == value:
+            return
+        try:
+            self.index.set_priority(name, record, ordinal, value)
+        except Exception as error:
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+                                       buttons=Gtk.ButtonsType.CLOSE, text='Could not change priority')
+            dialog.format_secondary_text(str(error))
+            dialog.run()
+            dialog.destroy()
+
+    def _priority_target(self, item):
+        row = self.model[item]
+        name = row[SOURCE]
+        return name, self.search_pages[name][0], row[ORDINAL]
+
+    def _cell_clicked(self, tree, event):
         if event.button != 1 or event.window != tree.get_bin_window():
             return False
         hit = tree.get_path_at_pos(int(event.x), int(event.y))
-        if hit is None or hit[1] != self.star_column:
+        if hit is None or hit[1] not in (self.star_column, self.priority_column):
             return False
         if event.type == Gdk.EventType.BUTTON_PRESS:
-            tree.set_cursor(hit[0], self.star_column, False)
+            tree.set_cursor(hit[0], hit[1], False)
             tree.grab_focus()
-            self._toggle_star(hit[0])
+            if hit[1] == self.star_column:
+                self._toggle_star(hit[0])
+            else:
+                target = self._priority_target(hit[0])
+                menu = Gtk.Menu()
+                for value in PRIORITIES:
+                    item = Gtk.MenuItem(label=value or 'No priority')
+                    item.connect('activate', lambda _item, value=value: self._edit_priority(*target, value))
+                    menu.append(item)
+                menu.show_all()
+                menu.popup_at_pointer(event)
         return True
 
-    def _star_key_pressed(self, tree, event):
+    def _key_pressed(self, tree, event):
         _model, item = tree.get_selection().get_selected()
-        if event.keyval == Gdk.KEY_space and item is not None:
+        if item is None or event.state & Gtk.accelerator_get_default_mod_mask():
+            return False
+        key = Gdk.keyval_name(event.keyval)
+        if key in ('a', 'b', 'c', '0'):
+            self._edit_priority(*self._priority_target(item), '' if key == '0' else key.upper())
+            return True
+        if event.keyval == Gdk.KEY_space:
             self._toggle_star(item)
             return True
         return False

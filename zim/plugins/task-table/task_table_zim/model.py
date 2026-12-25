@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import PurePath
+import re
 from unicodedata import normalize
 from xml.etree import ElementTree
 
@@ -13,6 +14,8 @@ STATUSES = {
     'migrated-box': 'Migrated', 'transmigrated-box': 'Transferred',
 }
 LISTS = {'ul', 'ol'}
+PRIORITIES = ('A', 'B', 'C', '')
+PRIORITY_SUFFIX = re.compile(r'[ \t]+\(([ABC])\)(?=\s*\Z)')
 
 
 def caseless(text):
@@ -28,6 +31,7 @@ class Task:
     fingerprint: str
     updated: int | None = None
     section_tags: tuple[str, ...] = ()
+    priority: str = ''
 
 
 def project_and_tags(filename, roots=()):
@@ -52,7 +56,29 @@ def _markup(item):
             [(_markup(child), child.tail) for child in item])
 
 
-def extract_tasks(root):
+def _priority_field(item):
+    # Only plain trailing text is a marker, never text inside a link or formatting.
+    return (item[-1], 'tail') if len(item) else (item, 'text')
+
+
+def change_priority(xml, ordinal, expected, priority):
+    if priority not in PRIORITIES:
+        raise ValueError('Invalid priority')
+    root = ElementTree.fromstring(xml)
+    items = []
+    tasks = extract_tasks(root, items)
+    if (not 0 <= ordinal < len(tasks) or tasks[ordinal].fingerprint != expected.fingerprint
+            or tasks[ordinal].priority != expected.priority):
+        raise ValueError('Task changed. Refresh the table and try again.')
+    node, field = _priority_field(items[ordinal])
+    text = PRIORITY_SUFFIX.sub('', getattr(node, field) or '')
+    body = text.rstrip()
+    suffix = f' ({priority})' if priority else ''
+    setattr(node, field, body + suffix + text[len(body):])
+    return ElementTree.tostring(root, encoding='unicode')
+
+
+def extract_tasks(root, items=None):
     """Use Zim's list tree; ordinals align with checkbox lines in its editor."""
     rows = []
     headings = []
@@ -70,8 +96,18 @@ def extract_tasks(root):
                         stack.pop()
                     parent = stack[-1][1] if stack else None
                     stack.append((depth, len(rows)))
+                    if items is not None:
+                        items.append(item)
+                    node, field = _priority_field(item)
+                    text = getattr(node, field)
+                    marker = PRIORITY_SUFFIX.search(text or '')
+                    if marker:
+                        # Keep duplicate-title star keys stable across priority edits.
+                        setattr(node, field, PRIORITY_SUFFIX.sub('', text))
                     rows.append((_text(item), status, parent, [], [_markup(item)],
-                                 tuple(title for _, title in headings if title)))
+                                 tuple(title for _, title in headings if title), marker[1] if marker else ''))
+                    if marker:
+                        setattr(node, field, text)
                 elif stack:
                     owner_depth, index = stack[-1]
                     rows[index][3].append('  ' * max(0, depth - owner_depth - 1) + _text(item))
@@ -98,8 +134,8 @@ def extract_tasks(root):
 
     scan_blocks(root)
     return [Task(title, status, parent, tuple(comments),
-                 sha256(repr(markup).encode('utf-8')).hexdigest(), section_tags=tags)
-            for title, status, parent, comments, markup, tags in rows]
+                 sha256(repr(markup).encode('utf-8')).hexdigest(), section_tags=tags, priority=priority)
+            for title, status, parent, comments, markup, tags, priority in rows]
 
 
 def from_xml(xml):
@@ -110,18 +146,20 @@ def with_updates(old, new, now, *, first_seen_is_new=False):
     if old is None:
         return [replace(task, updated=now if first_seen_is_new else None) for task in new]
     if [task.fingerprint for task in old] == [task.fingerprint for task in new]:
-        return [replace(task, updated=previous.updated) for task, previous in zip(new, old)]
+        return [replace(task, updated=previous.updated if task.priority == previous.priority else now)
+                for task, previous in zip(new, old)]
 
     dates = defaultdict(list)
     for task in old:
-        dates[task.fingerprint].append(task.updated)
-    counts = Counter(task.fingerprint for task in new)
+        dates[task.fingerprint, task.priority].append(task.updated)
+    counts = Counter((task.fingerprint, task.priority) for task in new)
 
     def updated(task):
-        previous = dates.get(task.fingerprint)
+        key = (task.fingerprint, task.priority)
+        previous = dates.get(key)
         if previous is None:
             return now
-        if len(previous) == counts[task.fingerprint] and len(set(previous)) == 1:
+        if len(previous) == counts[key] and len(set(previous)) == 1:
             return previous[0]
         # Ambiguous duplicates: don't assign another row's date to this one.
         return None
