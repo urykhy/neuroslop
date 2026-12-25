@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <View android:id="@id/exo_controls_background" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:background="#65000000" />
+    <ImageButton android:id="@id/exo_play_pause" android:layout_width="56dp" android:layout_height="56dp"
+        android:layout_gravity="center" android:padding="12dp" android:background="#88000000"
+        android:src="@drawable/exo_styled_controls_play" />
+    <LinearLayout android:id="@id/exo_bottom_bar" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_gravity="bottom" android:background="#A9000000" android:orientation="vertical" android:paddingHorizontal="12dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <LinearLayout android:id="@id/exo_time" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <TextView android:id="@id/exo_position" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text=" / " android:textColor="#FFFFFF" />
+                <TextView android:id="@id/exo_duration" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" />
+            </LinearLayout>
+            <TextView android:id="@+id/buffered_ahead" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:gravity="end" android:paddingStart="8dp" android:textColor="#F0F6EF" android:textSize="12sp" />
+        </LinearLayout>
+        <androidx.media3.ui.DefaultTimeBar android:id="@id/exo_progress" android:layout_width="match_parent"
+            android:layout_height="28dp" app:played_color="#F74A58" app:scrubber_color="#F74A58" />
+    </LinearLayout>
+</merge>

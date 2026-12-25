@@ -1,0 +1,25 @@
+# Local toolchain and task caches
+/.dev/
+/.gradle/
+/.task/
+
+# Android build output and local configuration
+/build/
+/app/build/
+/local.properties
+/.idea/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Web dependencies and output
+node_modules/
+/web/dist/
+
+# Python caches and local environment
+__pycache__/
+*.py[cod]
+/.venv/
+/.pytest_cache/

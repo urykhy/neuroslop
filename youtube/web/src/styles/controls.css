@@ -1,0 +1,26 @@
+button, input {
+  font: inherit;
+  color: inherit;
+  min-height: var(--touch-target);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--control-border);
+  padding: 8px 12px;
+  background: var(--surface);
+}
+button { cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+:is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed='true'] { background: var(--accent-soft); border-color: #94ab91; }
+input { width: 100%; min-width: 0; }
+.primary { background: var(--accent); border-color: var(--accent); color: white; font-weight: 650; }
+.quiet { border-color: transparent; font-size: 13px; color: var(--accent); padding-inline: 8px; }
+.trigger-value { display: inline; }
+label { display: block; margin-bottom: 4px; }
+.check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: var(--touch-target);
+  width: fit-content;
+}
+.check input, .choice input { width: 18px; height: 18px; min-height: 0; accent-color: var(--accent); }

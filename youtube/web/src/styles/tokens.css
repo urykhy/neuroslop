@@ -1,0 +1,15 @@
+:root {
+  --background: #f6f7f3;
+  --surface: #fff;
+  --surface-muted: #eef1e9;
+  --ink: #252c23;
+  --muted: #52604f;
+  --accent: #365b3c;
+  --accent-soft: #e6eee2;
+  --border: #dfe4da;
+  --divider: #e6ebe3;
+  --control-border: #cfd8cc;
+  --control-radius: 8px;
+  --card-radius: 12px;
+  --touch-target: 44px;
+}

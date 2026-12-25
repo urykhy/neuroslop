@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="current_account_not_found_exception_title">Nextcloud account not found</string>
+    <string name="current_account_not_found_exception_message">Open Nextcloud Files and sign in again.</string>
+    <string name="nextcloud_files_api_not_responding_open_battery_optimization_settings">Open battery settings</string>
+    <string name="unknown_error">Unknown Nextcloud error</string>
+</resources>

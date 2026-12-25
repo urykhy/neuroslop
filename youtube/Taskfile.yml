@@ -1,0 +1,142 @@
+version: '3'
+
+vars:
+  APK: app/build/outputs/apk/debug/app-debug.apk
+  SDK_DIR:
+    sh: |
+      if [ -n "${ANDROID_HOME:-}" ]; then printf '%s' "$ANDROID_HOME";
+      elif [ -n "${ANDROID_SDK_ROOT:-}" ]; then printf '%s' "$ANDROID_SDK_ROOT";
+      elif [ -d .dev/android-sdk ]; then printf '%s/.dev/android-sdk' "$PWD";
+      fi
+  GRADLE_BIN:
+    sh: |
+      if [ -x .dev/gradle-8.11.1/bin/gradle ]; then printf './.dev/gradle-8.11.1/bin/gradle';
+      else printf 'gradle'; fi
+  GRADLE_CACHE:
+    sh: |
+      if [ -n "${GRADLE_USER_HOME:-}" ]; then printf '%s' "$GRADLE_USER_HOME";
+      elif [ -d .dev/gradle ]; then printf '%s/.dev/gradle' "$PWD";
+      else printf '%s/.gradle' "$HOME"; fi
+  PLAYWRIGHT_VERSION: '1.66.0'
+
+env:
+  ANDROID_HOME: '{{.SDK_DIR}}'
+  GRADLE_USER_HOME: '{{.GRADLE_CACHE}}'
+
+tasks:
+  default:
+    cmds:
+      - task: build
+
+  bootstrap:
+    desc: Install the local Android SDK, Gradle, and patchelf under .dev (Linux x86-64)
+    interactive: true
+    cmds:
+      - python3 scripts/bootstrap.py {{.CLI_ARGS}}
+
+  build:
+    desc: Build and verify the signed Android debug APK
+    deps: [deps:web]
+    preconditions:
+      - sh: 'test -x "{{.SDK_DIR}}/build-tools/35.0.0/apksigner"'
+        msg: Run task bootstrap, or set ANDROID_HOME to an Android SDK with Build Tools 35.0.0.
+    cmds:
+      - 'PATH="{{.ROOT_DIR}}/.dev/daytube-tools/bin:$PATH" "{{.GRADLE_BIN}}" :app:assembleDebug --console=plain'
+      - '"{{.SDK_DIR}}/build-tools/35.0.0/apksigner" verify "{{.APK}}"'
+      - 'printf "APK: %s\n" "{{.APK}}"'
+
+  test:
+    desc: Run the Python, JavaScript, and browser smoke tests
+    deps: [test:unit, test:browser]
+
+  verify:
+    desc: Build the APK and run all local tests
+    cmds:
+      - task: build
+      - task: test
+
+  test:unit:
+    desc: Run the Java, Python and JavaScript unit tests
+    deps: [runtime:prepare]
+    cmds:
+      - javac -d build/test-cookies app/src/main/java/app/daytube/YouTubeCookies.java tests/YouTubeCookiesTest.java
+      - java -ea -cp build/test-cookies app.daytube.YouTubeCookiesTest
+      - javac -d build/test-retry app/src/main/java/app/daytube/StartupRetry.java tests/StartupRetryTest.java
+      - java -ea -cp build/test-retry app.daytube.StartupRetryTest
+      - javac -d build/test-upload app/src/main/java/app/daytube/UploadReply.java tests/UploadReplyTest.java
+      - java -ea -cp build/test-upload app.daytube.UploadReplyTest
+      - python3 -m unittest discover -s tests -v
+      - node --test tests/*.test.mjs
+
+  benchmark:startup:
+    desc: Time public-video startup phases on the Linux host (requires a network connection)
+    deps: [runtime:prepare]
+    cmds:
+      - python3 scripts/benchmark-startup.py {{.CLI_ARGS}}
+
+  timings:android:
+    desc: Watch Daytube startup, resolver, and early Media3 load and buffer logs
+    cmds:
+      - '"{{.SDK_DIR}}/platform-tools/adb" logcat -v brief -s DaytubeStartup:I DaytubeResolve:I DaytubeLoad:I DaytubeBuffer:I'
+
+  test:browser:
+    desc: Test the Svelte UI at phone and tablet sizes with a mock Android bridge
+    deps: [web:build]
+    cmds:
+      - |
+        if [ -z "${PLAYWRIGHT_MODULE:-}" ]; then
+          for module in .dev/daytube-test/node_modules/playwright/index.mjs .dev/browser/node_modules/playwright/index.mjs; do
+            if [ -f "$module" ]; then
+              export PLAYWRIGHT_MODULE="$PWD/$module"
+              break
+            fi
+          done
+        fi
+        if [ -z "${PLAYWRIGHT_MODULE:-}" ] && [ ! -d node_modules/playwright ]; then
+          printf 'Playwright is missing. Run task browser:install first.\n' >&2
+          exit 1
+        fi
+        if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ -d .dev/browsers ]; then
+          export PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/browsers"
+        fi
+        node tests/browser-smoke.mjs
+
+  browser:install:
+    desc: Install Playwright and Chromium under .dev for smoke tests
+    cmds:
+      - mkdir -p .dev/daytube-test
+      - npm install --prefix .dev/daytube-test --no-audit --no-fund playwright@{{.PLAYWRIGHT_VERSION}}
+      - |
+        export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$PWD/.dev/browsers}"
+        .dev/daytube-test/node_modules/.bin/playwright install chromium
+
+  install:
+    desc: Build and install the debug APK on a connected Android device
+    deps: [build]
+    cmds:
+      - '"{{.SDK_DIR}}/platform-tools/adb" install -r "{{.APK}}"'
+
+  clean:gradle:
+    desc: Remove only the project Gradle cache (keeps the APK and .dev dependencies)
+    cmds:
+      - rm -rf -- .gradle
+
+  web:build:
+    desc: Build the standalone Svelte UI in web/dist
+    deps: [deps:web]
+    cmds:
+      - npm run build --prefix web
+
+  deps:web:
+    internal: true
+    sources: [web/package.json, web/package-lock.json]
+    generates: [web/node_modules/.package-lock.json]
+    cmds:
+      - npm ci --prefix web
+
+  runtime:prepare:
+    internal: true
+    status:
+      - test -s app/build/runtime/assets/yt_dlp.zip
+    cmds:
+      - 'PATH="{{.ROOT_DIR}}/.dev/daytube-tools/bin:$PATH" "{{.GRADLE_BIN}}" :app:prepareRuntime --console=plain'

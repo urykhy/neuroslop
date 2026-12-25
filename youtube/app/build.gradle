@@ -1,0 +1,81 @@
+plugins {
+    id 'com.android.application' version '8.9.3'
+    id 'com.chaquo.python' version '17.0.0'
+}
+
+def daytubeKeystore = rootProject.file('.dev/android-user/debug.keystore')
+if (!daytubeKeystore.isFile()) {
+    throw new GradleException('Restore .dev/android-user/debug.keystore before building Daytube. A new key would prevent upgrades.')
+}
+
+android {
+    namespace 'app.daytube'
+    compileSdk 35
+    signingConfigs {
+        debug {
+            storeFile daytubeKeystore
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+        }
+    }
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    defaultConfig {
+        applicationId 'app.daytube'
+        minSdk 29
+        targetSdk 35
+        versionCode 26
+        versionName '0.26.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += ['**/libdeno.so', '**/libsqlite3.so']
+        }
+    }
+    sourceSets.main {
+        assets.srcDirs += [layout.buildDirectory.dir('runtime/assets'), layout.buildDirectory.dir('web')]
+        jniLibs.srcDir layout.buildDirectory.dir('runtime/jni')
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.13'
+        pip { install 'certifi==2026.11.20' }
+    }
+}
+
+tasks.register('prepareRuntime', Exec) {
+    inputs.file rootProject.file('scripts/prepare-runtime.py')
+    outputs.dir layout.buildDirectory.dir('runtime')
+    commandLine 'python3', rootProject.file('scripts/prepare-runtime.py'), layout.buildDirectory.dir('runtime').get().asFile
+}
+
+tasks.register('buildWeb', Exec) {
+    workingDir rootProject.file('web')
+    inputs.files fileTree(rootProject.file('web')) { exclude 'node_modules/**' }
+    outputs.dir layout.buildDirectory.dir('web')
+    commandLine 'npm', 'run', 'build', '--', '--outDir', layout.buildDirectory.dir('web').get().asFile, '--emptyOutDir'
+}
+
+tasks.named('preBuild') { dependsOn 'prepareRuntime', 'buildWeb' }
+
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation 'androidx.fragment:fragment:1.8.9'
+    implementation 'androidx.webkit:webkit:1.13.0'
+    implementation 'androidx.media3:media3-exoplayer:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
+    implementation 'androidx.media3:media3-session:1.6.1'
+    implementation 'androidx.media3:media3-ui:1.6.1'
+    implementation 'com.github.nextcloud:Android-SingleSignOn:1.3.4'
+}
