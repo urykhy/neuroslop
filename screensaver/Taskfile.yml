@@ -1,0 +1,70 @@
+version: '3'
+tasks:
+  default:
+    cmds: ['{{.TASK_EXE}} --list']
+  deps:
+    desc: Install Debian 13 build dependencies (requires root or sudo)
+    aliases: [install-deps]
+    cmds:
+      - |
+        set -e
+        elevate=''
+        if [ "$(id -u)" != 0 ]; then
+          if ! command -v sudo >/dev/null; then
+            echo 'Run the deps task as root or install sudo.' >&2
+            exit 1
+          fi
+          elevate=sudo
+        fi
+        $elevate apt-get update
+        $elevate apt-get install -y --no-install-recommends g++ meson ninja-build pkgconf \
+          libsdl3-dev glslc libx11-dev libxext-dev libxss-dev libglib2.0-dev
+  build:
+    desc: Build an optimized executable with embedded shaders
+    cmds:
+      - meson setup build --buildtype=release --prefix="$HOME/.local"
+      - meson compile -C build
+  debug:
+    desc: Build with debug symbols
+    cmds:
+      - meson setup build-debug --buildtype=debug
+      - meson compile -C build-debug
+  run:
+    desc: Run the interactive preview
+    deps: [build]
+    cmds: ['./build/digital-rain --windowed {{.CLI_ARGS}}']
+  fullscreen:
+    desc: Run the standalone screensaver
+    deps: [build]
+    cmds: ['./build/digital-rain {{.CLI_ARGS}}']
+  daemon:
+    desc: Watch X11 idle time in the foreground
+    deps: [build]
+    cmds: ['./build/digital-rain --daemon {{.CLI_ARGS}}']
+  test:
+    desc: Check CLI behavior and locking
+    deps: [build]
+    cmds: [meson test -C build --print-errorlogs]
+  smoke:
+    desc: Render with software Vulkan under Xvfb
+    deps: [build]
+    cmds:
+      - VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json xvfb-run -a timeout 30 ./build/digital-rain --windowed --frames 5 --show-fps
+      - VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json xvfb-run -a timeout 30 ./build/digital-rain --mode matrix --windowed --bloom 0.8 --frames 5
+  test-idle:
+    desc: Exercise idle activation and inhibitors on isolated X11 and D-Bus sessions
+    deps: [build]
+    cmds:
+      # Use Debian's PyGObject bindings for the session bus; keep pip packages local.
+      - test -x .dev/test-venv/bin/python || uv venv --python /usr/bin/python3 --system-site-packages .dev/test-venv
+      - uv pip install --python .dev/test-venv/bin/python python-xlib==0.33
+      - VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json dbus-run-session -- xvfb-run -a timeout 25 .dev/test-venv/bin/python tests/idle.py ./build/digital-rain
+      - meson compile -C build test-fake-lock
+      - VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json xvfb-run -a timeout 18 .dev/test-venv/bin/python tests/delay.py
+  install:
+    desc: Install under ~/.local/bin
+    deps: [build]
+    cmds: [meson install -C build]
+  uninstall:
+    desc: Remove the installed executable
+    cmds: [ninja -C build uninstall]

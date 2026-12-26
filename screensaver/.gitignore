@@ -1,0 +1,7 @@
+/.dev/
+/build*/
+/.task/
+__pycache__/
+/archives/
+/tmp/
+resume
