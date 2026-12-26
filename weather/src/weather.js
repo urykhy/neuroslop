@@ -29,7 +29,7 @@ export async function searchPlaces(name, signal, language = 'en') {
     name, count: 10, language, format: 'json',
   }, signal);
   return (data.results ?? []).map(city => ({
-    id: `city:${city.id}`, language, ...cityLabel(city),
+    id: `city:${city.id}`, language, countryCode: city.country_code, ...cityLabel(city),
     lat: city.latitude, lon: city.longitude,
   }));
 }

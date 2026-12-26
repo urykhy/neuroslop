@@ -1,8 +1,14 @@
 import { shiftDay } from './weather.js';
+import { bundled } from './workCalendar.js';
 
 const fixedHolidays = {
   US: { '01-01': 'New Year’s Day', '06-19': 'Juneteenth', '07-04': 'Independence Day', '11-11': 'Veterans Day', '12-25': 'Christmas Day' },
   GB: { '01-01': 'New Year’s Day', '12-25': 'Christmas Day', '12-26': 'Boxing Day' },
+  BY: {
+    '01-01': 'New Year’s Day', '01-02': 'New Year holidays', '01-07': 'Orthodox Christmas',
+    '03-08': 'International Women’s Day', '05-01': 'Labor Day', '05-09': 'Victory Day',
+    '07-03': 'Independence Day', '11-07': 'October Revolution Day', '12-25': 'Christmas Day',
+  },
   RU: {
     '01-01': 'New Year’s Day', '01-02': 'New Year holidays', '01-03': 'New Year holidays',
     '01-04': 'New Year holidays', '01-05': 'New Year holidays', '01-06': 'New Year holidays',
@@ -12,10 +18,24 @@ const fixedHolidays = {
   },
 };
 
-export function holidayRegion(preference, language, locale) {
-  if (Object.hasOwn(fixedHolidays, preference)) return preference;
-  if (language === 'ru') return 'RU';
-  return new Intl.Locale(locale).region === 'GB' ? 'GB' : 'US';
+// GPS forecasts and places saved before country codes were stored have only a zone.
+const regionByZone = new Map();
+function registerZones(region, area, cities) {
+  for (const city of cities.split(' ')) regionByZone.set(`${area}/${city}`, region);
+}
+registerZones('BY', 'Europe', 'Minsk');
+registerZones('GB', 'Europe', 'London');
+registerZones('RU', 'Europe', 'Kaliningrad Moscow Kirov Volgograd Astrakhan Saratov Ulyanovsk Samara');
+registerZones('RU', 'Asia', 'Yekaterinburg Omsk Novosibirsk Barnaul Tomsk Novokuznetsk Krasnoyarsk Irkutsk Chita Yakutsk Khandyga Vladivostok Ust-Nera Magadan Sakhalin Srednekolymsk Kamchatka Anadyr');
+registerZones('US', 'America', 'New_York Detroit Chicago Denver Phoenix Los_Angeles Anchorage Juneau Sitka Metlakatla Yakutat Nome Adak Boise Menominee');
+registerZones('US', 'America/Indiana', 'Indianapolis Vincennes Winamac Marengo Petersburg Vevay Knox Tell_City');
+registerZones('US', 'America/Kentucky', 'Louisville Monticello');
+registerZones('US', 'America/North_Dakota', 'Center New_Salem Beulah');
+registerZones('US', 'Pacific', 'Honolulu');
+
+export function holidayRegion(countryCode, zone) {
+  if (!countryCode) return regionByZone.get(zone);
+  return Object.hasOwn(fixedHolidays, countryCode) ? countryCode : undefined;
 }
 
 // Gregorian Easter Sunday, as a date rather than a local instant.
@@ -33,7 +53,7 @@ function easterSunday(year) {
   return `${year}-${String(Math.floor(n / 31)).padStart(2, '0')}-${String(n % 31 + 1).padStart(2, '0')}`;
 }
 
-export function calendarDay(key, region) {
+export function calendarDay(key, region, years) {
   const date = new Date(`${key}T00:00:00Z`);
   const weekday = date.getUTCDay();
   const year = date.getUTCFullYear();
@@ -43,6 +63,16 @@ export function calendarDay(key, region) {
   const week = Math.ceil(day / 7);
   const last = day + 7 > new Date(Date.UTC(year, month, 0)).getUTCDate();
   let holiday = fixedHolidays[region]?.[key.slice(5)];
+  const schedule = years?.[year] ?? bundled[region]?.[year];
+  if (schedule) {
+    const md = key.slice(5);
+    if (schedule.short.includes(md)) return { weekend: false, work: 'Shortened workday' };
+    if (schedule.work.includes(md)) return { weekend: false, work: 'Working weekend' };
+    if (schedule.off.includes(md)) {
+      const radonitsa = region === 'BY' && (key === '2026-04-21' || key === '2027-05-11');
+      holiday ??= radonitsa ? 'Radonitsa' : 'Day off';
+    }
+  }
 
   if (!holiday && region === 'US') {
     if (weekday === 1) {

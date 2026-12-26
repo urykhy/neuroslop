@@ -33,12 +33,27 @@ tasks:
     cmds:
       - npm test
 
+  install:
+    desc: Build and install the debug APK on a connected Android device
+    deps: [android]
+    cmds:
+      - |
+        sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$PWD/.dev/android-sdk}}"
+        adb="$sdk/platform-tools/adb"
+        if [ ! -x "$adb" ]; then adb=adb; fi
+        "$adb" install -r android/build/daybreak-debug.apk
+
   android:
     desc: Build and verify the Android debug APK
     deps: [build]
     cmds:
       - |
         set -eu
+        key="${DAYBREAK_DEBUG_KEYSTORE:-$PWD/.dev/android-user/debug.keystore}"
+        if [ ! -f "$key" ]; then
+          printf 'Missing signing key: %s\nRestore it or set DAYBREAK_DEBUG_KEYSTORE to the existing keystore.\n' "$key" >&2
+          exit 1
+        fi
         sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$PWD/.dev/android-sdk}}"
         tools="$sdk/build-tools/35.0.0"
         platform="$sdk/platforms/android-35/android.jar"
@@ -58,12 +73,7 @@ tasks:
         jar --update --no-manifest --file "$out/unsigned.apk" -C "$out/dex" classes.dex
         "$tools/zipalign" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 
-        key="${DAYBREAK_DEBUG_KEYSTORE:-${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore}"
-        if [ ! -f "$key" ]; then
-          mkdir -p "$(dirname "$key")"
-          keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
-            -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
-        fi
+        printf 'Signing with %s\n' "$key"
         "$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
           --out "$out/daybreak-debug.apk" "$out/aligned.apk"
         "$tools/apksigner" verify "$out/daybreak-debug.apk"

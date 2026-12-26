@@ -3,11 +3,19 @@ import test from 'node:test';
 import { calendarDay, holidayRegion } from '../src/calendar.js';
 import { displayTemperature } from '../src/temperature.js';
 
-test('automatic holidays follow the language, and manual selection overrides it', () => {
-  assert.equal(holidayRegion('auto', 'ru', 'ru-RU'), 'RU');
-  assert.equal(holidayRegion('auto', 'en', 'en-GB'), 'GB');
-  assert.equal(holidayRegion('auto', 'en', 'en-US'), 'US');
-  assert.equal(holidayRegion('GB', 'ru', 'ru-RU'), 'GB');
+test('the forecast country takes priority over time zone, including unsupported countries', () => {
+  assert.equal(holidayRegion('BY', 'Europe/Moscow'), 'BY');
+  assert.equal(holidayRegion('CA', 'America/New_York'), undefined);
+  assert.equal(calendarDay('2026-07-03', holidayRegion('BY')).holiday, 'Independence Day');
+  assert.equal(calendarDay('2026-07-03', holidayRegion('RU')).holiday, undefined);
+});
+
+test('GPS and legacy places use the forecast zone or weekends only', () => {
+  assert.equal(holidayRegion(undefined, 'Europe/Minsk'), 'BY');
+  assert.equal(holidayRegion(undefined, 'Asia/Vladivostok'), 'RU');
+  assert.equal(holidayRegion(undefined, 'Europe/London'), 'GB');
+  assert.equal(holidayRegion(undefined, 'America/Los_Angeles'), 'US');
+  assert.deepEqual(calendarDay('2026-07-04', holidayRegion(undefined, 'America/Toronto')), { weekend: true, holiday: undefined });
 });
 
 test('weekends and fixed holidays are marked independently on the supplied calendar date', () => {

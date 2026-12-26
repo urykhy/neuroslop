@@ -23,7 +23,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.HashMap;
 import java.util.Map;
 import org.json.JSONArray;
@@ -33,6 +37,8 @@ import org.json.JSONException;
 public class MainActivity extends Activity {
     private static final String HOST = "daybreak.local";
     private static final String ORIGIN = "https://" + HOST;
+    private static final String RU_CALENDAR = "https://www.calend.ru/work/";
+    private static final String BY_CALENDAR = RU_CALENDAR + "belorus/";
     private static final int ASK_LOCATION = 1;
     private WebView web;
     private int widgetId = AppWidgetManager.INVALID_APPWIDGET_ID;
@@ -92,13 +98,16 @@ public class MainActivity extends Activity {
                 if (!local(url)) return null;
                 String path = url.getPath();
                 if (path == null || path.equals("/")) path = "/index.html";
+                if (path.equals("/calendar/RU") || path.equals("/calendar/BY")) {
+                    return calendarResponse(path.equals("/calendar/RU") ? RU_CALENDAR : BY_CALENDAR);
+                }
                 if (path.equals("/index.html") || path.matches("/assets/[a-zA-Z0-9._-]+\\.(js|css)")) {
                     String mime = path.endsWith(".js") ? "text/javascript" : path.endsWith(".css") ? "text/css" : "text/html";
                     try {
                         Map<String, String> headers = new HashMap<>();
                         headers.put("Cache-Control", "no-store");
                         headers.put("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "
-                                + "connect-src https://api.open-meteo.com https://geocoding-api.open-meteo.com; "
+                                + "connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com; "
                                 + "base-uri 'none'; frame-ancestors 'none'");
                         return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, getAssets().open(path.substring(1)));
                     } catch (IOException ignored) { /* Handle missing local assets below. */ }
@@ -133,12 +142,44 @@ public class MainActivity extends Activity {
         web.loadUrl(ORIGIN + "/index.html");
     }
 
+    // shouldInterceptRequest runs off the UI thread. Only serve bounded, inert text.
+    private static WebResourceResponse calendarResponse(String source) {
+        HttpURLConnection connection = null;
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("X-Content-Type-Options", "nosniff");
+        try {
+            connection = (HttpURLConnection) new URL(source).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(8000);
+            if (connection.getResponseCode() != 200) throw new IOException("Calendar unavailable");
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (bytes.size() + count > 512 * 1024) throw new IOException("Oversized calendar");
+                    bytes.write(buffer, 0, count);
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 200, "OK", headers,
+                        new ByteArrayInputStream(bytes.toByteArray()));
+            }
+        } catch (IOException ignored) {
+            return new WebResourceResponse("text/plain", "UTF-8", 502, "Calendar unavailable", headers,
+                    new ByteArrayInputStream(new byte[0]));
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     private static boolean local(Uri url) {
         return "https".equals(url.getScheme()) && HOST.equals(url.getEncodedAuthority());
     }
 
     private static boolean attributionLink(String url) {
-        return "https://open-meteo.com/".equals(url) || "https://www.geonames.org/".equals(url)
+        return RU_CALENDAR.equals(url) || BY_CALENDAR.equals(url)
+                || "https://open-meteo.com/".equals(url) || "https://www.geonames.org/".equals(url)
                 || "https://creativecommons.org/licenses/by/4.0/".equals(url);
     }
 

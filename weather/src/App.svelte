@@ -8,6 +8,7 @@
   import { landmarkArt, placeLandmark } from './landmarks.js';
   import { translator } from './i18n.js';
   import { calendarDay, holidayRegion } from './calendar.js';
+  import { readCalendar, refreshCalendar, sources } from './workCalendar.js';
   import { displayTemperature } from './temperature.js';
 
   const storageKey = 'daybreak-v1';
@@ -33,11 +34,8 @@
   let localizedPlaces = $state(initial.localizedPlaces ?? {});
   let units = $state(initial.units ?? 'metric');
   let language = $state(initial.language === 'ru' ? 'ru' : 'en');
-  let holidays = $state(initial.holidays ?? 'auto');
   const t = $derived(translator(language));
   const locale = $derived(language === 'ru' ? 'ru-RU' : /^en\b/i.test(navigator.language) ? navigator.language : 'en-US');
-  const autoRegion = $derived(holidayRegion('auto', language, locale));
-  const region = $derived(holidayRegion(holidays, language, locale));
   let now = $state(Date.now());
   let page = $state(widgetMode ? 'widget' : 'forecast');
   let widgetPlace = $state(widgetConfiguration?.place ?? initial.selected ?? null);
@@ -95,6 +93,20 @@
   const otherResults = $derived(results.filter(place => !searchFavorites.some(favorite => favorite.id === place.id)));
   const record = $derived(selected && records[selected.id]);
   const view = $derived(record ? forecastView(record, now) : null);
+  const region = $derived(holidayRegion(selected?.countryCode, view?.zone));
+  const calendars = $state({ RU: readCalendar('RU'), BY: readCalendar('BY') });
+  const updating = new Set();
+  $effect(() => {
+    const country = region;
+    const year = view?.todayKey.slice(0, 4);
+    const time = now;
+    if (!sources[country] || !year || page !== 'forecast' || !online || paused || document.hidden || updating.has(country)) return;
+    updating.add(country);
+    const saved = untrack(() => calendars[country]);
+    refreshCalendar(country, year, saved, time).then(next => {
+      calendars[country] = next;
+    }).finally(() => updating.delete(country));
+  });
   const current = $derived(view?.current);
   const reading = $derived(condition(current?.weather_code, current?.is_day));
   const widgetRecord = $derived.by(() => {
@@ -124,14 +136,10 @@
     { value: 'imperial', name: 'Imperial', temp: '°F', wind: 'mph', rain: 'in' },
   ];
   const languageOptions = [{ value: 'en', name: 'English' }, { value: 'ru', name: 'Русский' }];
-  const holidayOptions = [
-    { value: 'auto', name: 'Automatic (by language)' }, { value: 'US', name: 'United States' },
-    { value: 'GB', name: 'England and Wales' }, { value: 'RU', name: 'Russia' },
-  ];
 
   $effect(() => {
     document.documentElement.lang = language;
-    try { localStorage.setItem(storageKey, JSON.stringify({ favorites, selected, units, records, forecastAttempts, localizedPlaces, language, holidays })); storageIssue = false; }
+    try { localStorage.setItem(storageKey, JSON.stringify({ favorites, selected, units, records, forecastAttempts, localizedPlaces, language })); storageIssue = false; }
     catch { storageIssue = true; }
   });
   $effect(() => {
@@ -661,9 +669,18 @@
       </label>
       <div class="settings-note" id="widget-alarm-status">
         {#if widgetAlarm.time}
-          <p>{t('Android reports {time} ({zone}).', { time: widgetAlarm.time, zone: widgetAlarm.zone })}</p>
+          <p>{t('Next alarm: {time} ({zone}).', { time: widgetAlarm.time, zone: widgetAlarm.zone })}</p>
           {#if widgetAlarm.source}<p>{t('Reported alarm app: {source}', { source: widgetAlarm.source })}</p>{/if}
         {:else}<p>{t('Android reports no upcoming alarm.')}</p>{/if}
+        <details>
+          <summary>{t('Alarm diagnostics')}</summary>
+          <div>AlarmManager: {widgetAlarm.managerTime || widgetAlarm.time || t('Unavailable')}</div>
+          <div>{t('Legacy alarm setting')}: {widgetAlarm.legacyTime || t('Unavailable')}</div>
+          <div>{t('Source package')}: {widgetAlarm.sourcePackage || t('Unavailable')}</div>
+          <div>{t('Phone time zone')}: {widgetAlarm.zone || t('Unavailable')}</div>
+          <div>{t('UTC offset')}: {widgetAlarm.offset === 'Z' ? '+00:00' : widgetAlarm.offset || t('Unavailable')}</div>
+          <div>{t('Daylight saving time')}: {t(widgetAlarm.dst == null ? 'Unavailable' : widgetAlarm.dst ? 'Yes' : 'No')}</div>
+        </details>
       </div>
     </div>
     {#if widgetError}<p class="connection" role="alert">{t('The widget could not be saved. Try again.')}</p>{/if}
@@ -695,19 +712,6 @@
       {/each}
     </fieldset>
     <p class="settings-note">{t('Forecast times are local to the selected place. My location uses an approximate position to fetch the forecast.')}</p>
-    <fieldset class="surface unit-picker">
-      <legend>{t('Holiday calendar')}</legend>
-      {#each holidayOptions as option (option.value)}
-        <label class="unit-option" class:chosen={holidays === option.value}>
-          <input type="radio" name="holiday-calendar" value={option.value} bind:group={holidays} />
-          <span class="unit-option-content">
-            <strong>{t(option.name)}{#if option.value === 'auto'}<small>{t(holidayOptions.find(item => item.value === autoRegion).name)}</small>{/if}</strong>
-            <span class="unit-indicator" aria-hidden="true">{#if holidays === option.value}<Check size={16} strokeWidth={2.5} />{/if}</span>
-          </span>
-        </label>
-      {/each}
-    </fieldset>
-    <p class="settings-note">{t('Shows common holidays on their calendar dates, not substitute days off.')}</p>
   {:else if page === 'favorites'}
     <div class="heading favorites-heading">
       <div><p class="eyebrow">{t('YOUR PLACES')}</p><h1>{t('Favorites')}<span>.</span></h1><p class="subtle">{t(favorites.length > 1 ? 'Drag the handles to change the order.' : 'A quick look at the places you care about.')}</p></div>
@@ -729,7 +733,7 @@
             <WeatherIcon kind={summary.kind} size={27} />
             <span class="favorite-name"><strong>{placeName(place)}</strong><small>{placeDetail(place) || t(point ? summary.label : 'No current reading')}</small>
               {#if snapshot?.notice}<small class="accent">{noticeText(snapshot.notice, snapshot.zone, true)}</small>{/if}
-              {#if pending[place.id]}<small>{t('Updating…')}</small>{:else if snapshot?.stale || failed[place.id]}<small>{cached ? t('Saved {age}', { age: oldTime(cached.savedAt, snapshot.zone) }) : t('Forecast unavailable')}</small>{/if}
+              {#if pending[place.id]}<small>{t('Updating…')}</small>{:else if !cached && failed[place.id]}<small>{t('Forecast unavailable')}</small>{/if}
             </span>
             <span class="favorite-temp">{@render tempValue(point?.temperature_2m)}<small>{#if point}{t(summary.label)} · {t('Feels')} {@render tempValue(point.apparent_temperature)}{:else}{t('Unavailable')}{/if}</small></span>
             <ChevronRight size={17} />
@@ -771,7 +775,9 @@
         {#if forecastLandmark}{@html landmarkArt(forecastLandmark)}{/if}
         <div class="hero-main">
           <div>
-            <p class="eyebrow">{t(view.stale ? (current ? 'CACHED HOURLY ESTIMATE' : 'CURRENT CONDITIONS UNAVAILABLE') : online ? 'NOW' : 'LAST REPORTED')}</p>
+            {#if !view.stale || !current}
+              <p class="eyebrow">{t(view.stale ? 'CURRENT CONDITIONS UNAVAILABLE' : online ? 'NOW' : 'LAST REPORTED')}</p>
+            {/if}
             <div class="temperature">{@render tempValue(current?.temperature_2m)}{#if current}<small>{units === 'imperial' ? 'F' : 'C'}</small>{/if}</div>
             {#if current}<div class="hero-description">{t(reading.label)} <span>{t('Feels like')} {@render tempValue(current.apparent_temperature)}</span></div>{:else}<div class="hero-description">{t('No reading for this hour')}</div>{/if}
           </div>
@@ -808,10 +814,10 @@
                   <li>
                     {#if index === 0 || index === view.todayHours.length}
                       {@const today = index < view.todayHours.length}
-                      {@const calendar = calendarDay(today ? view.todayKey : view.tomorrowKey, region)}
-                      <div class="hour-date" class:special-date={calendar.weekend || calendar.holiday}>
+                      {@const calendar = calendarDay(today ? view.todayKey : view.tomorrowKey, region, calendars[region]?.years)}
+                      <div class="hour-date" class:special-date={calendar.weekend || calendar.holiday} class:work-date={calendar.work}>
                         <h3>{t(today ? 'Today' : 'Tomorrow')}</h3>
-                        {#if calendar.holiday}<span>{t(calendar.holiday)}</span>{:else if calendar.weekend}<span>{t('Weekend')}</span>{/if}
+                        {#if calendar.work || calendar.holiday || calendar.weekend}<span>{t(calendar.work || calendar.holiday || 'Weekend')}</span>{/if}
                       </div>
                     {/if}
                     <div class="forecast-row">
@@ -833,12 +839,12 @@
           <ul class="surface daily" aria-label={t('Daily forecast')}>
             {#each view.daily as day (day.key)}
               {@const summary = condition(day.weather_code)}
-              {@const calendar = calendarDay(day.key, region)}
-              <li class="forecast-row" class:special-date={calendar.weekend || calendar.holiday}>
+              {@const calendar = calendarDay(day.key, region, calendars[region]?.years)}
+              <li class="forecast-row" class:special-date={calendar.weekend || calendar.holiday} class:work-date={calendar.work}>
                 <span class="daily-date"><strong>{day.key === view.todayKey ? t('Today') : dayName(day.key, { weekday: 'short' })}</strong><small>{dayName(day.key, { month: 'short', day: 'numeric' })}</small></span>
                 {@render forecastWeather(summary, day.wind_speed_10m_max, day.precipitation_sum, true)}
                 {@render forecastTemperatures([day.temperature_2m_min, day.temperature_2m_max], [day.apparent_temperature_min, day.apparent_temperature_max])}
-                {#if calendar.holiday}<p class="holiday-name">{t(calendar.holiday)}</p>{:else if calendar.weekend}<span class="visually-hidden">{t('Weekend')}</span>{/if}
+                {#if calendar.work || calendar.holiday}<p class="holiday-name">{t(calendar.work || calendar.holiday)}</p>{:else if calendar.weekend}<span class="visually-hidden">{t('Weekend')}</span>{/if}
               </li>
             {/each}
           </ul>
@@ -850,6 +856,7 @@
   {/if}
   <footer>
     {#if view && page === 'forecast'}<p>{view.zone.replaceAll('_', ' ')}</p>{/if}
+    {#if view && page === 'forecast' && sources[region]}<p>{t('Work calendar')}: <a href={sources[region]}>Calend.ru</a></p>{/if}
     {t('Weather')}: <a href="https://open-meteo.com/">Open-Meteo</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) · {t('Places')}: <a href="https://www.geonames.org/">GeoNames</a>
   </footer>
 </main>

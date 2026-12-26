@@ -389,7 +389,9 @@ public final class WeatherWidget extends AppWidgetProvider {
         boolean upcoming = next != null && next.getTriggerTime() > now;
         view.setViewVisibility(R.id.widget_alarm, upcoming ? View.VISIBLE : View.GONE);
         if (upcoming) {
-            String text = alarmTime(context, next.getTriggerTime(), now, ZoneId.systemDefault());
+            ZoneId zone = ZoneId.systemDefault();
+            long display = AlarmDisplay.resolve(next.getTriggerTime(), legacyAlarm(context), zone);
+            String text = alarmTime(context, display, now, zone);
             view.setTextViewText(R.id.widget_alarm_time, text);
             view.setContentDescription(R.id.widget_alarm_time, (ru ? "Следующий будильник, время телефона: " : "Next alarm, phone time: ") + text);
         }
@@ -402,6 +404,16 @@ public final class WeatherWidget extends AppWidgetProvider {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private static String legacyAlarm(Context context) {
+        try {
+            return android.provider.Settings.System.getString(context.getContentResolver(),
+                    android.provider.Settings.System.NEXT_ALARM_FORMATTED);
+        } catch (SecurityException ignored) {
+            return null; // Some Android versions restrict access to legacy settings.
+        }
+    }
+
     static JSONObject alarmStatus(Context context) {
         JSONObject status = new JSONObject();
         ZoneId zone = ZoneId.systemDefault();
@@ -410,12 +422,20 @@ public final class WeatherWidget extends AppWidgetProvider {
         try {
             status.put("zone", zone.getId());
             status.put("is24Hour", DateFormat.is24HourFormat(context));
+            String legacy = legacyAlarm(context);
+            status.put("legacyTime", legacy);
+            Instant reference = Instant.ofEpochMilli(next != null && next.getTriggerTime() > now ? next.getTriggerTime() : now);
+            status.put("offset", zone.getRules().getOffset(reference).getId());
+            status.put("dst", zone.getRules().isDaylightSavings(reference));
             if (next != null && next.getTriggerTime() > now) {
-                status.put("time", alarmTime(context, next.getTriggerTime(), now, zone));
-                status.put("triggerAt", next.getTriggerTime());
+                long display = AlarmDisplay.resolve(next.getTriggerTime(), legacy, zone);
+                status.put("managerTime", alarmTime(context, next.getTriggerTime(), now, zone));
+                status.put("time", alarmTime(context, display, now, zone));
+                status.put("triggerAt", display);
                 PendingIntent showIntent = next.getShowIntent();
                 String owner = showIntent == null ? null : showIntent.getCreatorPackage();
                 if (owner != null) {
+                    status.put("sourcePackage", owner);
                     String label = owner;
                     try {
                         PackageManager manager = context.getPackageManager();

@@ -112,6 +112,7 @@ dd { font-weight: 650; margin-top: 3px; }
 .daily .special-date { background: #fff8f8; }
 .daily .special-date .daily-date, .daily .special-date .daily-date small, .holiday-name { color: #8b3f43; }
 .holiday-name { grid-column: 1 / -1; margin: 0; font-size: .74rem; font-weight: 650; }
+.hour-date.work-date, .daily .work-date .daily-date, .daily .work-date .daily-date small, .work-date .holiday-name { color: #356346; }
 .hourly li + li, .daily li + li, .favorites-list li + li, .results li + li { border-top: 1px solid var(--line); }
 .favorite-row, .results button { text-align: left; width: 100%; background: transparent; border: 0; padding: 9px 12px; min-height: 55px; }
 button.favorite-row:hover, .results button:hover { background: #eff3ee; border-radius: 10px; }
@@ -228,6 +229,8 @@ dialog::backdrop { background: #15291fb0; }
 .widget-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .widget-alarm-setting { padding: 5px 8px; margin-block: 12px; }
 .widget-alarm-setting .unit-indicator { border-radius: 6px; }
+.widget-alarm-setting details { overflow-wrap: anywhere; }
+.widget-alarm-setting summary { cursor: pointer; color: var(--accent); font-weight: 650; padding-block: 8px; }
 @media (max-width: 350px) {
   .search-button span { display: none; }
   .favorites-heading { flex-wrap: wrap; }

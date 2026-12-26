@@ -20,7 +20,7 @@ try {
   await context.route('https://geocoding-api.open-meteo.com/**', async route => {
     const url = new URL(route.request().url());
     const name = url.searchParams.get('name');
-    const sydney = { id: 1, name: 'Sydney', latitude: -33.86, longitude: 151.21, country: 'Australia', admin1: 'New South Wales' };
+    const sydney = { id: 1, name: 'Sydney', latitude: -33.86, longitude: 151.21, country: 'Australia', country_code: 'AU', admin1: 'New South Wales' };
     const hobart = { id: 2, name: 'Hobart', latitude: -42.88, longitude: 147.33, country: 'Australia', admin1: 'Tasmania' };
     if (url.pathname === '/v1/get') {
       const city = url.searchParams.get('id') === '1' ? sydney : hobart;
@@ -106,9 +106,8 @@ try {
   assert.match(await firstDay.locator('.forecast-temps small').innerText(), /^Feels 11°–25°$/);
   assert.equal(await firstDay.locator('.temp-warm').count(), 4);
   assert.match(await firstDay.getAttribute('class'), /special-date/);
-  const christmas = page.getByText('Christmas Day', { exact: true });
-  await christmas.waitFor();
-  assert.match(await christmas.locator('..').getAttribute('class'), /special-date/);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('daybreak-v1')).selected.countryCode), 'AU');
+  assert.equal(await page.locator('.holiday-name').count(), 0);
   assert.equal(await firstDay.getByRole('button').count(), 0);
   await favorite();
   await pick('Hobart');
@@ -165,7 +164,8 @@ try {
   const offlineBefore = requested.length;
   await page.reload();
   await page.getByRole('heading', { name: 'Sydney.' }).waitFor();
-  await page.getByText(/^cached hourly estimate$/i).waitFor();
+  assert.doesNotMatch(await page.locator('.hero').innerText(), /cached hourly estimate/i);
+  assert.match(await page.locator('.updated').innerText(), /^Updated /i);
   assert.match(await page.locator('.temperature').innerText(), /^17°/);
   await page.getByText(/Sunday, Dec 20/i).waitFor();
   await hourlyToggle().click();
@@ -200,13 +200,13 @@ try {
   assert.deepEqual(await savedResults.locator('strong').allTextContents(), ['Hobart']);
   await savedResults.getByRole('button', { name: /Hobart/ }).click();
   await page.getByRole('heading', { name: 'Hobart.' }).waitFor();
-  await page.getByText(/^cached hourly estimate$/i).waitFor();
+  await tabs.getByRole('button', { name: 'Favorites' }).click();
+  assert.doesNotMatch(await page.locator('.favorites-list').innerText(), /\bSaved /i);
+  await tabs.getByRole('button', { name: 'Forecast' }).click();
   await tabs.getByRole('button', { name: 'Settings' }).click();
   await page.getByText('Русский', { exact: true }).click();
   await page.getByRole('heading', { name: 'Настройки.' }).waitFor();
-  const calendar = page.getByRole('group', { name: 'Календарь праздников' });
-  assert.match(await calendar.getByRole('radio', { name: /^Автоматически/ }).locator('..').innerText(), /Россия/);
-  await calendar.getByText('Англия и Уэльс', { exact: true }).click();
+  assert.equal(await page.getByRole('group', { name: 'Календарь праздников' }).count(), 0);
   assert.equal(await page.locator('html').getAttribute('lang'), 'ru');
   await page.reload();
   await page.getByRole('heading', { name: 'Хобарт.' }).waitFor();
@@ -221,8 +221,6 @@ try {
   await page.getByRole('list', { name: 'Избранное' }).getByRole('button', { name: /^Сидней/ }).waitFor();
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click();
   await page.getByRole('button', { name: 'Настройки', exact: true }).click();
-  assert.equal(await calendar.getByRole('radio', { name: 'Англия и Уэльс', exact: true }).isChecked(), true);
-  assert.match(await calendar.getByRole('radio', { name: /^Автоматически/ }).locator('..').innerText(), /Россия/);
   await page.getByText('English', { exact: true }).click();
   await page.getByRole('heading', { name: 'Settings.' }).waitFor();
   await page.getByRole('button', { name: 'Forecast', exact: true }).click();
@@ -242,7 +240,8 @@ try {
     window.DaybreakAndroid = {
       widgetConfiguration: () => JSON.stringify({ id: 17, shade: 'dark' }),
       widgetPlaces: () => JSON.stringify([city]),
-      widgetAlarm: () => JSON.stringify({ time: '6:35 AM', zone: 'America/New_York', source: 'Test Clock', is24Hour: true }),
+      widgetAlarm: () => JSON.stringify({ time: '7:35 AM', managerTime: '6:35 AM', zone: 'America/New_York', source: 'Test Clock', is24Hour: true,
+        legacyTime: '7:35 AM', sourcePackage: 'com.android.deskclock', offset: '-05:00', dst: false }),
       widgetPreferences(language, units, labelsJson) { window.widgetLabels = JSON.parse(labelsJson); },
       saveWidget(data) { window.widgetSave = JSON.parse(data); return true; },
       cancelWidget() { window.widgetCancelled = true; },
@@ -267,9 +266,14 @@ try {
   assert.equal(await preview.getAttribute('data-shade'), 'light');
   await widgetPage.getByText('Semi-transparent gray · 25%', { exact: true }).click();
   assert.equal(await preview.getAttribute('data-shade'), 'medium');
-  await preview.getByText('6:35 AM', { exact: true }).waitFor();
-  await widgetPage.getByText('Android reports 6:35 AM (America/New_York).', { exact: true }).waitFor();
+  await preview.getByText('7:35 AM', { exact: true }).waitFor();
+  await widgetPage.getByText('Next alarm: 7:35 AM (America/New_York).', { exact: true }).waitFor();
   await widgetPage.getByText('Reported alarm app: Test Clock', { exact: true }).waitFor();
+  await widgetPage.getByText('Alarm diagnostics', { exact: true }).click();
+  for (const line of ['AlarmManager: 6:35 AM', 'Legacy alarm setting: 7:35 AM', 'Source package: com.android.deskclock',
+    'Phone time zone: America/New_York', 'UTC offset: -05:00', 'Daylight saving time: No']) {
+    await widgetPage.getByText(line, { exact: true }).waitFor();
+  }
   const temps = preview.locator('.widget-preview-temps');
   assert.match(await temps.locator('small').innerText(), /\(21°\)/);
   assert.equal(await temps.locator('strong').evaluate(node => getComputedStyle(node).fontSize),
@@ -322,7 +326,7 @@ try {
   assert.ok(previewBox.y + previewBox.height - (gearBox.y + gearBox.height) <= 6);
   assert.ok(scenicFooter.x >= scenicWeather.x && scenicFooter.x + scenicFooter.width <= scenicWeather.x + scenicWeather.width + 1);
   assert.ok(scenicFooter.y > scenicTemps.y + scenicTemps.height);
-  await preview.locator('.widget-preview-clock').getByText('6:35 AM', { exact: true }).waitFor();
+  await preview.locator('.widget-preview-clock').getByText('7:35 AM', { exact: true }).waitFor();
   assert.deepEqual((await glance.locator('small').allTextContents()).map(text => text.trim()), ['4 m/s', '0 mm']);
   const background = widgetPage.getByRole('group', { name: 'Background shade' });
   assert.equal(await background.getByRole('radio').count(), 3);
@@ -344,7 +348,7 @@ try {
   assert.equal(await preview.getAttribute('data-shade'), 'clear');
   assert.equal(await preview.getAttribute('data-ink'), 'black');
   await widgetPage.getByText('Show next alarm', { exact: true }).click();
-  assert.equal(await preview.getByText('6:35 AM', { exact: true }).count(), 0);
+  assert.equal(await preview.getByText('7:35 AM', { exact: true }).count(), 0);
   await saveWidget.click();
   assert.deepEqual(await widgetPage.evaluate(() => window.widgetSave), { place: widgetCity, style: 'scenic', shade: 'clear', ink: 'black', scenicShade: 'clear', scenicInk: 'black', showAlarm: false, record: widgetCache, labels: widgetLabels });
   assert.equal(await widgetPage.getByRole('navigation').count(), 0);
