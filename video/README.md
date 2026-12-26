@@ -2,27 +2,37 @@
 
 A passwordless video browser for a trusted LAN. CherryPy serves the Svelte frontend, the catalog API, and original video files. One SQLite database stores the catalog, its FTS5 search index, favorites, shared playback state, and cached media information and subtitles. No external metadata service or separate database is required.
 
+## Build and test
+
+Use [Task v3](https://taskfile.dev/installation/) from the repository root. Run `task` to list the commands, or use `.dev/task` if the workspace supplies a local binary. The main development command is **`task check`**.
+
+| Command | What it runs |
+| --- | --- |
+| `task check` | Build the frontend, install locked Python dependencies, run server and Android tests, build the debug APK and verify its signing certificate |
+| `task build` | Build the server frontend and Android APK without running tests |
+| `task test` | Run server and Android tests without packaging the APK |
+| `task test:all` | Run `task test` plus Chromium and Firefox smoke tests with conversion enabled |
+| `task build:docker` | Build the Docker image; override the tag with `IMAGE=name:tag` |
+| `task install:android` | Build, verify and install the APK using adb |
+
+Task honors `ANDROID_HOME`, `GRADLE_USER_HOME` and `UV_PROJECT_ENVIRONMENT`. It also recognizes workspace tools in `.dev/android-sdk` and `.dev/gradle`, and uses `.dev/venv` if available when `.venv/bin/python` is missing or broken.
+
 ## Run on Debian 13
+
+For a server-only installation, use `task build:server`; no Android SDK is needed. Install `uv`, Node 24 LTS (or Node 22.12+ on the 22.x line) and npm for the build.
 
 ```sh
 sudo apt install python3 ffmpeg ca-certificates
 # Install python3-venv too if you use Debian's python3 -m venv to create the environment.
 
-# Use the project's existing .venv and locked dependencies.
-uv sync --locked --python /usr/bin/python3.13
-
-# Frontend build only: use Node 24 LTS (or Node 22.12+ on the 22.x line) and npm.
-cd frontend
-npm ci
-npm run build
-cd ..
+task build:server
 
 cp config.example.yaml config.yaml
 # Edit media_roots, data_dir and host in config.yaml before starting.
-.venv/bin/python main.py --config config.yaml
+task serve
 ```
 
-If `.venv` came from a different machine and its Python symlink is broken, repair its interpreter link or recreate that environment with `uv venv --python /usr/bin/python3.13`, then run `uv sync` again. Node and npm are not needed to serve the built frontend.
+If `.venv` came from a different machine and its Python symlink is broken, repair its interpreter link or move the broken environment aside, then run `task build:server` again. Node and npm are not needed to serve the built frontend.
 
 Open <http://127.0.0.1:8080> for a local test. For LAN access, set `host` to the Debian server's LAN IP, and open `http://<server-lan-ip>:8080` from another device. If using a DNS or mDNS name, list it in `allowed_hosts`. As there are no accounts, anyone who can connect can watch, change favorites/resume state, and start enabled jobs. Use a firewall to restrict the port to your trusted subnet; don't port-forward it or expose it to the internet. Run CherryPy as a non-root user with read-only access to media and write access to `data_dir`. A read-only media mount also prevents filesystem-level access-time updates.
 
@@ -31,7 +41,7 @@ Open <http://127.0.0.1:8080> for a local test. For LAN access, set `host` to the
 From the repository root, build the image and set up writable directories for YAML and catalog state:
 
 ```sh
-docker build -t local-video-library .
+task build:docker
 mkdir -p docker-config docker-data
 cp -n config.docker.yaml docker-config/config.yaml
 
@@ -72,47 +82,51 @@ Run the setup as a non-root user with read access to the media; replace `/srv/me
 
 Select a video and tap **Play video** or **Resume video**. Playback uses Android Media3 on Android 8.0 (API 26) and newer, not the WebView video player. Tap the video to show the controls. Tap **Fullscreen** to enlarge the player or tap the icon again to exit fullscreen. Android **Back** returns to the library with the last played video's details open, even after moving to another episode. Tap **Floating window** to keep playing in Android picture-in-picture while using other apps, on devices that support it. Tap the floating window to show play/pause and **Next episode**; closing the window stops playback and saves progress.
 
-**Next episode** follows the server’s episode order and version preference even if `auto_next` is disabled. A manual skip saves your current position without marking the video finished. The app also reports progress every ten seconds and on pause or exit. It plays original files, does not use browser conversion, and does not keep playing when the player is no longer visible. Codec support depends on the phone.
+**Next episode** follows the server’s episode order and version preference even if `auto_next` is disabled. A manual skip saves your current position without marking the video finished. The app reports progress every ten seconds and on pause or exit. Playback pauses when the player is no longer visible.
 
-If the Android player cannot select a video track or fails to display a picture, it stops instead of continuing with sound only. **Choose another version** is available when the library has alternate releases. The selected release uses its own saved position.
+With `transcoding.enabled: true`, Android uses the same H.264/AAC HLS service as the browser. Tap the video to show **Playback: Auto** in the top bar next to **Floating window**, including in fullscreen. Auto converts MPEG-4 Part 2 (`mpeg4`, including DivX/Xvid) immediately to avoid distorted pictures. Other files play directly first, with one conversion attempt on decoder failure or missing video. Tap the mode to force **Original** or **Transcode** at the current source time. If conversion is disabled, Android plays the original without showing the mode selector.
+
+Android uses the default audio track and adjusts subtitles and Resume to the source timeline. When the original duration is known, the seek bar shows the full video length, even while the server is converting. Seeking outside the converted portion starts a new conversion at the selected time. The player shows `h264_nvenc` for NVIDIA encoding or `libx264` for software.
+
+If the Android player cannot select a video track or fails to display a picture, it stops instead of continuing with sound only. For playback errors (for example, MPEG-4 video with AC-3 audio in an AVI that the device cannot decode), tap **Open in another player** and select a network player such as VLC. This plays the original stream without library Resume or auto-next. **Choose another version** is available when the library has alternate releases. The selected release uses its own saved position.
 
 On Debian 13, use OpenJDK 21 (`openjdk-21-jdk-headless`) and [Google's Android command-line tools](https://developer.android.com/studio#command-tools). Install `platforms;android-36` and `build-tools;36.0.0` with `sdkmanager`; `platform-tools` provides `adb`. From the repository root:
 
 ```sh
 export ANDROID_HOME="$HOME/Android/Sdk"  # adjust if installed elsewhere
-cd android
-./gradlew assembleDebug testDebugUnitTest
-"$ANDROID_HOME/platform-tools/adb" install -r app/build/outputs/apk/debug/app-debug.apk
+task test:android install:android
 ```
+
+Debug builds require `.dev/android-user/debug.keystore` in the repository root instead of your home directory. Keep this file private and back it up. To update an existing installation, use the same keystore that signed it. `task verify:android` builds `android/app/build/outputs/apk/debug/app-debug.apk` and checks its signature against this key without installing it.
 
 To verify the setup, pause in the app and check **Resume** in the catalog or in a browser; then finish an episode and check that the next one opens when `auto_next` is enabled. You can still open videos from Firefox or Chrome with **External playback → Open in Library Companion**. After you confirm the server with **Connect and play**, the app remembers that address and loads its catalog the next time you open it. You can also tap **Open library** directly in the player. If Firefox won't open the app, go to **Settings → Open links in apps** and choose **Ask before opening** or **Always**. **Open in Android player** remains available for VLC or another installed player, without shared progress.
 
 ## Optional on-demand conversion
 
-Enable `transcoding.enabled: true` in `config.yaml`, restart CherryPy, then open the video's **Playback conversion** panel. Pick a source audio track and an output format, and click **Play with conversion**. Normal playback still tries the original first. Conversion starts at the current or saved source position and never changes the original.
+Enable `transcoding.enabled: true` in `config.yaml` and restart CherryPy. In a browser, open the video's **Playback conversion** panel. Pick a source audio track and an output format, and click **Play with conversion**. Normal browser playback still tries the original first. Conversion starts at the current or saved source position and never changes the original.
 
 - **H.264 / AAC (HLS):** FFmpeg decodes the source on the CPU and uses `h264_nvenc` by default. On Debian with the NVIDIA driver already installed, `ffmpeg` and `libnvidia-encode1` are sufficient for NVENC; no CUDA Toolkit is required. The hardware encoder needs to work for the CherryPy user. If it cannot start, the app retries with `libx264`; you can also set `h264_encoder: software` explicitly. HLS requires a browser with H.264/AAC support.
 - **VP8 / Opus (WebM):** Software fallback for clients that cannot decode H.264, such as some Opera builds. Output is capped at 720p (HLS at 1080p) and audio is stereo in both profiles.
 - HLS can seek within already converted segments. **Jump to source time** starts a new conversion at any source position; use it for WebM seeking or to go beyond the current HLS buffer. **Restart with these settings** applies a different audio track or output format at the current source time. Resume and subtitle timestamps are kept relative to the original file.
 - The server runs one conversion session at a time. Temporary segments live under `data_dir`, with a configurable cache limit and idle expiry. **Stop conversion** releases the session; leaving the video or closing the server also cleans it up. If the server is killed without cleanup, remove leftover `conversion-*` directories from `data_dir` while it is stopped.
+- Android releases the conversion when the player is no longer visible (including when you close PiP). Tap **Resume video** to restart at the saved position. If the app is killed or the stop request fails, it can replace its own abandoned session on that server. If another client disappeared without releasing its session, wait for `transcoding.idle_seconds` (90 seconds by default) after its last request and retry.
 
 ## Verification
 
-After building the frontend, run:
+Run `task test` for both the server and Android suites, or select one:
 
 ```sh
-.venv/bin/python -m unittest discover -s tests -v
+task test:server     # Builds the frontend, then runs Python and HTTP tests
+task test:android    # Android unit tests only
 ```
 
-The HTTP tests generate a temporary media file with `ffmpeg`. The optional browser smoke tests use a pinned, test-only Playwright dependency. Build the frontend before testing, then run:
+The HTTP tests generate a temporary media file with `ffmpeg`. The optional browser task builds the frontend and installs the pinned Playwright dependency and browsers before running smoke tests:
 
 ```bash
-npm --prefix tests ci
-npm --prefix tests run browsers:install
-npm --prefix tests test                  # Chromium and Firefox
-npm --prefix tests test -- chromium      # Chromium only
+task test:browser                  # Chromium and Firefox
+task test:browser -- chromium      # Chromium only
 ```
 
 Downloaded browsers live in `tests/.browser-cache/`, not in the container's home directory or in Git. Keep the checkout on a bind mount or persistent workspace volume to reuse the browsers after a container rebuild. The install step skips cached browsers; rerun it after upgrading Playwright. A fresh checkout without that cache needs a download, and the container still needs the browsers' system libraries.
 
-To check an installed Opera executable, run `BROWSER_MEDIA=webm BROWSER_EXECUTABLE=/path/to/opera npm --prefix tests test -- chromium`. To check binding to an alternate local interface, set `BROWSER_HOST` to its IPv4 address. Set `BROWSER_CONVERSION=1` to also test playback during conversion, audio selection, timestamp jumps, and stopping. For deployment verification, open the configured LAN URL on a second device and play a representative file.
+To check an installed Opera executable, run `BROWSER_MEDIA=webm BROWSER_EXECUTABLE=/path/to/opera task test:browser -- chromium`. To check binding to an alternate local interface, set `BROWSER_HOST` to its IPv4 address. Set `BROWSER_CONVERSION=1` to also test playback during conversion, audio selection, timestamp jumps, and stopping. For deployment verification, open the configured LAN URL on a second device and play a representative file.

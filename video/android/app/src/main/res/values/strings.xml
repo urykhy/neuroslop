@@ -16,6 +16,18 @@
     <string name="floating_window">Floating window</string>
     <string name="next_episode">Next episode</string>
     <string name="play_video">Play video</string>
+    <string name="resume_video">Resume video</string>
+    <string name="playback_mode">Playback: %1$s</string>
+    <string name="choose_mode">Playback mode</string>
+    <string-array name="modes">
+        <item>Auto</item>
+        <item>Original</item>
+        <item>Transcode</item>
+    </string-array>
+    <string name="converting">Preparing H.264 / AAC on the server…</string>
+    <string name="converted">H.264 / AAC · %1$s</string>
+    <string name="conversion_timeout">Conversion did not start within a minute. Retry or select Original.</string>
+    <string name="conversion_error">Could not convert this video. %1$s</string>
     <string name="pause_playback">Pause playback</string>
     <string name="pip_unavailable">Picture-in-picture is unavailable. Check this app’s picture-in-picture permission.</string>
     <string name="pip_loading">Loading…</string>
@@ -23,8 +35,11 @@
     <string name="invalid_link">This is not a valid video library link.</string>
     <string name="loading_library">Loading from %1$s…</string>
     <string name="load_error">Could not open the video. Check the library address and Wi-Fi.\n%1$s</string>
-    <string name="playback_error">Could not play the original file (%1$s). This phone may not support its format or codec.</string>
-    <string name="no_video_track">This phone could not select a video track. Playback was stopped instead of playing audio only.</string>
+    <string name="playback_error">Could not play this video (%1$s).</string>
+    <string name="decoder_error">This device could not decode the video or audio. Try another player such as VLC. External playback won’t save your position in the library.</string>
+    <string name="external_player">Open in another player</string>
+    <string name="no_external_player">Could not open another player. Install a network video player such as VLC and try again.</string>
+    <string name="no_video_track">This device could not select a video track. Playback was stopped instead of playing audio only.</string>
     <string name="no_video_picture">The player did not display a picture. Playback was stopped instead of playing audio only.</string>
     <string name="choose_release">Choose another version</string>
     <string name="retry_video">Retry video</string>

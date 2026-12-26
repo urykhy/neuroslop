@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
 import android.app.RemoteAction;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -17,6 +18,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Rational;
 import android.view.Gravity;
 import android.view.View;
@@ -44,6 +46,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
@@ -83,6 +86,14 @@ public class PlayerActivity extends ComponentActivity {
     private TextView saveStatus;
     private Button action;
     private Button alternatives;
+    private Button externalPlayer;
+    private Button playbackMode;
+    private ImageButton floating;
+    private LibraryApi.Mode mode = LibraryApi.Mode.AUTO;
+    private long conversionDeadline;
+    private boolean polling;
+    private boolean playWhenPrepared;
+    private final Runnable conversionPoll = this::pollConversion;
     private ImageButton nextEpisode;
     private ImageButton skipFailed;
     private LinearLayout playerActions;
@@ -106,6 +117,10 @@ public class PlayerActivity extends ComponentActivity {
                 case PIP_TOGGLE -> {
                     if (session != null && !playbackFailed) {
                         boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
+                        if (ended && session.conversion() != null) {
+                            replayConverted();
+                            return;
+                        }
                         if (ended) player.seekToDefaultPosition();
                         player.setPlayWhenReady(ended || !player.getPlayWhenReady());
                     }
@@ -115,7 +130,8 @@ public class PlayerActivity extends ComponentActivity {
             }
         }
     };
-    private record Session(PlaybackLink link, LibraryApi api, LibraryApi.Episode episode, PlaybackProgress progress) {}
+    private record Session(PlaybackLink link, LibraryApi api, LibraryApi.Episode episode, PlaybackProgress progress,
+                           long startMillis, LibraryApi.Conversion conversion) {}
 
     protected boolean openedByLibrary() { return false; }
 
@@ -131,10 +147,10 @@ public class PlayerActivity extends ComponentActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { returnToCatalog(false); }
         });
-        player = new ExoPlayer.Builder(this).build();
+        var renderers = new DefaultRenderersFactory(this).setEnableDecoderFallback(true);
+        player = new ExoPlayer.Builder(this, renderers).build();
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setHandleAudioBecomingNoisy(true);
-        playerView.setPlayer(player);
         player.addListener(new Player.Listener() {
             @Override public void onIsPlayingChanged(boolean isPlaying) {
                 main.removeCallbacks(ticker);
@@ -161,15 +177,22 @@ public class PlayerActivity extends ComponentActivity {
                         || !events.containsAny(Player.EVENT_TRACKS_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) return;
                 var tracks = current.getCurrentTracks();
                 if (!tracks.isEmpty() && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
-                    playbackError(getString(R.string.no_video_track));
+                    decoderError(getString(R.string.no_video_track));
                 }
             }
 
             @Override public void onPlaybackStateChanged(int state) {
                 updatePipActions();
                 if (state != Player.STATE_ENDED || session == null || playbackFailed) return;
-                if (renderedVideo) checkpoint(true);
-                else playbackError(getString(R.string.no_video_picture));
+                if (renderedVideo) {
+                    checkpoint(true);
+                    if (session.conversion() != null) {
+                        stopConversion();
+                        playerView.setVisibility(View.GONE);
+                        setFullscreen(false);
+                        showAction(R.string.play_video, PlayerActivity.this::replayConverted);
+                    }
+                } else decoderError(getString(R.string.no_video_picture));
             }
 
             @Override public void onPositionDiscontinuity(Player.PositionInfo oldPosition,
@@ -179,7 +202,14 @@ public class PlayerActivity extends ComponentActivity {
             }
 
             @Override public void onPlayerError(PlaybackException error) {
-                playbackError(getString(R.string.playback_error, error.getErrorCodeName()));
+                switch (error.errorCode) {
+                    case PlaybackException.ERROR_CODE_DECODING_FAILED,
+                         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                         PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                         PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
+                            decoderError(getString(R.string.decoder_error));
+                    default -> playbackError(getString(R.string.playback_error, error.getErrorCodeName()));
+                }
             }
 
             @Override public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) { updatePipActions(); }
@@ -198,13 +228,27 @@ public class PlayerActivity extends ComponentActivity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        pollConversion();
     }
 
     @Override protected void onStop() {
         // Entering PiP pauses the activity without stopping it while the video is still visible.
         foreground = false;
-        player.pause();
-        checkpoint(player.getPlaybackState() == Player.STATE_ENDED);
+        playWhenPrepared = false;
+        Session active = session;
+        if (active != null && active.conversion() != null && !playbackFailed
+                && player.getPlaybackState() != Player.STATE_ENDED) {
+            // Android can keep a stopped activity alive indefinitely or kill it without onDestroy.
+            long position = currentSourcePosition();
+            clearPlayer();
+            setFullscreen(false);
+            status.setText("");
+            showAction(R.string.resume_video, () ->
+                    startSession(active.link(), active.api(), active.episode(), position, true));
+        } else {
+            player.pause();
+            checkpoint(player.getPlaybackState() == Player.STATE_ENDED);
+        }
         super.onStop();
     }
 
@@ -230,6 +274,7 @@ public class PlayerActivity extends ComponentActivity {
 
     private void openIntent(Intent intent) {
         loadVersion++;
+        mode = LibraryApi.Mode.AUTO;
         returnVideo = null;
         setResult(RESULT_CANCELED);
         setFullscreen(false);
@@ -268,22 +313,18 @@ public class PlayerActivity extends ComponentActivity {
         hideAction();
         saveStatus.setText("");
         status.setText(getString(R.string.loading_library, link.origin()));
-        var api = new LibraryApi(link.origin());
+        var tokens = getSharedPreferences("conversion_tokens", MODE_PRIVATE);
+        var api = new LibraryApi(link.origin(), () -> tokens.getString(link.origin(), null),
+                token -> tokens.edit().putString(link.origin(), token).commit());
         network.execute(() -> {
             try {
                 LibraryApi.Episode episode = api.episode(link.id());
                 main.post(() -> {
                     if (destroyed || version != loadVersion) return;
-                    session = new Session(link, api, episode, new PlaybackProgress());
                     returnVideo = link;
                     if (openedByLibrary()) setResult(RESULT_OK, withVideo(new Intent()));
                     title.setText(episode.title());
-                    status.setText("");
-                    playerView.setVisibility(View.VISIBLE);
-                    player.setMediaItem(mediaItem(link, episode), episode.startMillis());
-                    player.setPlayWhenReady(foreground);
-                    player.prepare();
-                    updatePlayerActions();
+                    startSession(link, api, episode, episode.startMillis(), false);
                 });
             } catch (IOException | JSONException ex) {
                 main.post(() -> {
@@ -297,18 +338,99 @@ public class PlayerActivity extends ComponentActivity {
         });
     }
 
-    private static MediaItem mediaItem(PlaybackLink link, LibraryApi.Episode episode) {
+    private void replayConverted() {
+        startSession(session.link(), session.api(), session.episode(), 0, true);
+    }
+
+    private void startSession(PlaybackLink link, LibraryApi api, LibraryApi.Episode episode, long position, boolean fallback) {
+        clearPlayer();
+        hideAction();
+        saveStatus.setText("");
+        var conversion = episode.convert(mode, fallback) ? api.new Conversion(link.id(), position) : null;
+        playWhenPrepared = foreground;
+        session = new Session(link, api, episode, new PlaybackProgress(), position, conversion);
+        playbackMode.setText(getString(R.string.playback_mode, getResources().getStringArray(R.array.modes)[mode.ordinal()]));
+        if (conversion == null) {
+            prepare(new LibraryApi.Stream(episode.streamUrl(), episode.subtitles(), ""));
+        } else {
+            status.setText(R.string.converting);
+            conversionDeadline = SystemClock.elapsedRealtime() + 60_000;
+            pollConversion();
+        }
+        updatePlayerActions();
+    }
+
+    private void pollConversion() {
+        Session active = session;
+        if (!foreground || polling || active == null || active.conversion() == null || playbackFailed
+                || player.getPlaybackState() == Player.STATE_ENDED) return;
+        polling = true;
+        network.execute(() -> {
+            try {
+                var stream = active.conversion().poll(active.episode().subtitles());
+                main.post(() -> {
+                    if (session != active || playbackFailed || player.getPlaybackState() == Player.STATE_ENDED) return;
+                    polling = false;
+                    if (!foreground) return;
+                    if (stream == null) {
+                        if (SystemClock.elapsedRealtime() >= conversionDeadline) playbackError(getString(R.string.conversion_timeout));
+                        else main.postDelayed(conversionPoll, 500);
+                    } else {
+                        if (player.getMediaItemCount() == 0) prepare(stream);
+                        main.postDelayed(conversionPoll, SAVE_INTERVAL_MS);
+                    }
+                });
+            } catch (IOException | JSONException ex) {
+                main.post(() -> {
+                    if (session == active && player.getPlaybackState() != Player.STATE_ENDED) {
+                        playbackError(getString(R.string.conversion_error, ex.getMessage()));
+                    }
+                });
+            }
+        });
+    }
+
+    private void stopConversion() {
+        polling = false;
+        main.removeCallbacks(conversionPoll);
+        if (session != null && session.conversion() != null) network.execute(session.conversion()::stop);
+    }
+
+    private void prepare(LibraryApi.Stream stream) {
+        boolean converted = session.conversion() != null;
+        status.setText(converted ? getString(R.string.converted, stream.encoder()) : "");
         var subtitles = new ArrayList<MediaItem.SubtitleConfiguration>();
-        for (var subtitle : episode.subtitles()) {
+        for (var subtitle : stream.subtitles()) {
             subtitles.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url()))
                     .setMimeType(MimeTypes.TEXT_VTT).setLanguage(subtitle.language()).setLabel(subtitle.label()).build());
         }
-        return new MediaItem.Builder().setMediaId(link.id()).setUri(episode.streamUrl())
-                .setSubtitleConfigurations(subtitles).build();
+        var item = new MediaItem.Builder().setMediaId(session.link().id()).setUri(stream.url())
+                .setSubtitleConfigurations(subtitles);
+        // The growing event playlist is a movie, not a live channel. Never chase the live edge.
+        if (converted) item.setMimeType(MimeTypes.APPLICATION_M3U8).setLiveConfiguration(
+                new MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build());
+        Session active = session;
+        long duration = active.episode().durationMillis();
+        if (converted && duration > 0) {
+            playerView.setPlayer(new SourceTimePlayer(player, active.conversion(), duration, target -> {
+                if (session != active || playbackFailed) return;
+                boolean resume = player.getPlayWhenReady();
+                startSession(active.link(), active.api(), active.episode(), target, true);
+                playWhenPrepared = resume;
+            }));
+        } else {
+            playerView.setPlayer(player);
+        }
+        playerView.setVisibility(View.VISIBLE);
+        player.setMediaItem(item.build(), converted ? 0 : session.startMillis());
+        player.setPlayWhenReady(foreground && playWhenPrepared);
+        player.prepare();
+        updatePlayerActions();
     }
 
     private void clearPlayer() {
-        checkpoint(player.getPlaybackState() == Player.STATE_ENDED);
+        stopConversion();
+        checkpoint(renderedVideo && player.getPlaybackState() == Player.STATE_ENDED);
         session = null;
         main.removeCallbacks(ticker);
         main.removeCallbacks(firstFrameTimeout);
@@ -316,6 +438,8 @@ public class PlayerActivity extends ComponentActivity {
         playbackFailed = false;
         alternatives.setVisibility(View.GONE);
         alternatives.setOnClickListener(null);
+        externalPlayer.setVisibility(View.GONE);
+        playerView.setPlayer(null);
         player.stop();
         player.clearMediaItems();
         playerView.setKeepScreenOn(false);
@@ -335,7 +459,40 @@ public class PlayerActivity extends ComponentActivity {
     }
 
     private void checkFirstFrame() {
-        if (!renderedVideo && player.isPlaying()) playbackError(getString(R.string.no_video_picture));
+        if (!renderedVideo && player.isPlaying()) decoderError(getString(R.string.no_video_picture));
+    }
+
+    private long currentSourcePosition() {
+        if (!renderedVideo) return session.startMillis();
+        long position = player.getCurrentPosition();
+        return session.conversion() == null ? position : session.conversion().sourcePosition(position);
+    }
+
+    private void decoderError(String message) {
+        Session active = session;
+        if (active == null || playbackFailed) return;
+        if (active.conversion() != null || !active.episode().convert(mode, true)) {
+            playbackError(message);
+            return;
+        }
+        long position = currentSourcePosition();
+        player.pause();
+        main.post(() -> {
+            if (session == active && !playbackFailed) startSession(active.link(), active.api(), active.episode(), position, true);
+        });
+    }
+
+    private void chooseMode() {
+        Session active = session;
+        if (active == null) return;
+        new AlertDialog.Builder(this).setTitle(R.string.choose_mode)
+                .setSingleChoiceItems(R.array.modes, mode.ordinal(), (dialog, index) -> {
+                    dialog.dismiss();
+                    if (session != active || index == mode.ordinal()) return;
+                    mode = LibraryApi.Mode.values()[index];
+                    long position = active.progress().completed() ? 0 : currentSourcePosition();
+                    startSession(active.link(), active.api(), active.episode(), position, false);
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void playbackError(String message) {
@@ -343,10 +500,12 @@ public class PlayerActivity extends ComponentActivity {
         if (active == null || playbackFailed) return;
         playbackFailed = true;
         player.pause();
+        stopConversion();
         setFullscreen(false);
         playerView.setVisibility(View.GONE);
         status.setText(message);
         showAction(R.string.retry_video, () -> load(active.link()));
+        externalPlayer.setVisibility(View.VISIBLE);
         var releases = active.episode().alternatives();
         if (!releases.isEmpty()) {
             alternatives.setVisibility(View.VISIBLE);
@@ -359,10 +518,21 @@ public class PlayerActivity extends ComponentActivity {
         updatePlayerActions();
     }
 
+    private void openExternalPlayer() {
+        if (session == null || !playbackFailed) return;
+        var intent = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(Uri.parse(session.episode().streamUrl()), "video/*");
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException ex) {
+            Toast.makeText(this, R.string.no_external_player, Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void checkpoint(boolean finished) {
         Session active = session;
         if (active == null) return;
-        var checkpoint = active.progress().capture(player.getCurrentPosition(), finished);
+        var checkpoint = active.progress().capture(currentSourcePosition(), finished);
         if (checkpoint != null) save(active, checkpoint);
     }
 
@@ -451,9 +621,14 @@ public class PlayerActivity extends ComponentActivity {
 
     private void updatePlayerActions() {
         boolean hasNext = session != null && session.episode().nextId() != null;
-        nextEpisode.setVisibility(hasNext ? View.VISIBLE : View.GONE);
+        boolean hasMode = session != null && session.episode().conversionEnabled();
+        boolean showingVideo = playerView.getVisibility() == View.VISIBLE && !playbackFailed;
+        playbackMode.setVisibility(hasMode ? View.VISIBLE : View.GONE);
+        floating.setVisibility(showingVideo && pipAvailable ? View.VISIBLE : View.GONE);
+        nextEpisode.setVisibility(hasNext && !playbackFailed ? View.VISIBLE : View.GONE);
         skipFailed.setVisibility(playbackFailed && hasNext && !inPip ? View.VISIBLE : View.GONE);
-        playerActions.setVisibility(controlsVisible && !inPip && session != null && !playbackFailed && (hasNext || pipAvailable)
+        // Keep mode switching available during conversion startup and after a playback error.
+        playerActions.setVisibility(!inPip && session != null && (showingVideo ? controlsVisible : hasMode)
                 ? View.VISIBLE : View.GONE);
         pipNotice.setVisibility(inPip && (session == null || playbackFailed) ? View.VISIBLE : View.GONE);
         pipNotice.setText(playbackFailed ? R.string.pip_playback_error : R.string.pip_loading);
@@ -487,6 +662,10 @@ public class PlayerActivity extends ComponentActivity {
         saveStatus = addText(header, 14);
         action = new Button(this);
         header.addView(action);
+        externalPlayer = new Button(this);
+        externalPlayer.setText(R.string.external_player);
+        externalPlayer.setOnClickListener(view -> openExternalPlayer());
+        header.addView(externalPlayer);
         alternatives = new Button(this);
         alternatives.setText(R.string.choose_release);
         header.addView(alternatives);
@@ -512,8 +691,16 @@ public class PlayerActivity extends ComponentActivity {
         surface.addView(pipNotice, new FrameLayout.LayoutParams(-1, -1));
         playerActions = new LinearLayout(this);
         playerActions.setGravity(Gravity.END);
-        ImageButton floating = iconControl(R.drawable.ic_floating_window, R.string.floating_window, this::enterFloatingWindow);
-        floating.setVisibility(pipAvailable ? View.VISIBLE : View.GONE);
+        playbackMode = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        playbackMode.setAllCaps(false);
+        playbackMode.setSingleLine();
+        playbackMode.setTextColor(Color.WHITE);
+        playbackMode.setTextSize(14);
+        playbackMode.setBackgroundResource(R.drawable.player_mode_background);
+        playbackMode.setPadding(dp(16), 0, dp(16), 0);
+        playbackMode.setOnClickListener(view -> chooseMode());
+        playerActions.addView(playbackMode, new LinearLayout.LayoutParams(-2, dp(48)));
+        floating = iconControl(R.drawable.ic_floating_window, R.string.floating_window, this::enterFloatingWindow);
         playerActions.addView(floating, new LinearLayout.LayoutParams(dp(48), dp(48)));
         nextEpisode = iconControl(R.drawable.ic_next_episode, R.string.next_episode, this::openNext);
         playerActions.addView(nextEpisode, new LinearLayout.LayoutParams(dp(48), dp(48)));

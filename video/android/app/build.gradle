@@ -7,6 +7,14 @@ android {
     compileSdk 36
     buildToolsVersion '36.0.0'
 
+    signingConfigs {
+        debug {
+            storeFile = System.getenv('VIDEO_DEBUG_KEYSTORE') ? file(System.getenv('VIDEO_DEBUG_KEYSTORE')) : rootProject.file('../.dev/android-user/debug.keystore')
+        }
+    }
+
+    sourceSets.main.assets.srcDir '../../frontend/dist-connection'
+
     defaultConfig {
         applicationId 'org.localvideolib.companion'
         minSdk 26
@@ -26,6 +34,7 @@ dependencies {
     implementation 'androidx.annotation:annotation:1.9.1'
     implementation 'androidx.core:core:1.13.0'
     implementation 'androidx.media3:media3-exoplayer:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
     implementation 'androidx.media3:media3-ui:1.8.0'
     implementation 'androidx.webkit:webkit:1.14.0'
     testImplementation 'junit:junit:4.13.2'

@@ -52,7 +52,8 @@ async function smoke(name) {
       '-t', '8', '-c:v', webm ? 'libvpx' : 'libx264', '-pix_fmt', 'yuv420p', join(media, alternatePath)]);
     writeFileSync(config, `media_roots: [./media]\nhost: ${host}\nport: ${socket}\n${conversion
       ? 'transcoding:\n  enabled: true\n  h264_encoder: software\n' : ''}`);
-    server = spawn(join(root, '.venv/bin/python'), [join(root, 'main.py'), '--config', config]);
+    const venv = resolve(root, process.env.UV_PROJECT_ENVIRONMENT || '.venv');
+    server = spawn(join(venv, 'bin/python'), [join(root, 'main.py'), '--config', config]);
     server.stdout.on('data', data => { log += data; });
     server.stderr.on('data', data => { log += data; });
     for (let i = 0; i < 100 && !log.includes('Bus STARTED'); i++) await sleep(50);
@@ -64,7 +65,8 @@ async function smoke(name) {
     const page = await browser.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(base);
+    const response = await page.goto(base);
+    assert.ok(response?.ok(), `${name}: ${base} returned HTTP ${response?.status()}`);
     await page.getByText('No videos yet.', { exact: false }).waitFor();
     await page.getByRole('button', { name: 'Scan library' }).click();
     await page.getByText('4 videos', { exact: true }).waitFor();

@@ -1,0 +1,143 @@
+version: '3'
+
+vars:
+  APK: android/app/build/outputs/apk/debug/app-debug.apk
+  KEYSTORE: '{{.VIDEO_DEBUG_KEYSTORE | default (printf "%s/.dev/android-user/debug.keystore" .ROOT_DIR)}}'
+  IMAGE: local-video-library
+
+# Prefer explicit settings, then a workspace toolchain if present.
+env:
+  VIDEO_DEBUG_KEYSTORE: '{{.KEYSTORE}}'
+  ANDROID_HOME:
+    sh: |
+      sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+      if [ -z "$sdk" ] && [ -d .dev/android-sdk ]; then sdk="$PWD/.dev/android-sdk"; fi
+      echo "${sdk:-$HOME/Android/Sdk}"
+  GRADLE_USER_HOME:
+    sh: |
+      home="$HOME/.gradle"
+      if [ -d .dev/gradle ]; then home="$PWD/.dev/gradle"; fi
+      echo "${GRADLE_USER_HOME:-$home}"
+  UV_PROJECT_ENVIRONMENT:
+    sh: |
+      venv="$PWD/.venv"
+      if [ ! -x .venv/bin/python ] && [ -x .dev/venv/bin/python ]; then venv="$PWD/.dev/venv"; fi
+      echo "${UV_PROJECT_ENVIRONMENT:-$venv}"
+
+tasks:
+  default:
+    cmds:
+      - '{{.TASK_EXE | default "task"}} --list'
+
+  check:
+    desc: Build and test the server and Android app, then verify the signed APK
+    cmds:
+      - task: test
+      - task: verify:android
+
+  build:
+    desc: Prepare the server, build the frontend and assemble the Android debug APK
+    deps: [build:server, build:android]
+
+  build:server:
+    desc: Install locked Python dependencies and build the frontend
+    run: once
+    deps: [build:web]
+    cmds:
+      - uv sync --locked
+
+  build:docker:
+    desc: Build the Docker image (override with IMAGE=name:tag)
+    cmds:
+      - docker build -t "{{.IMAGE}}" .
+
+  serve:
+    desc: Run the previously built library server
+    cmds:
+      - '"$UV_PROJECT_ENVIRONMENT/bin/python" main.py --config config.yaml'
+
+  test:
+    desc: Run server and Android unit tests
+    deps: [test:server, test:android]
+
+  test:all:
+    desc: Run all tests including Playwright and playback conversion
+    cmds:
+      - task: test
+      - task: test:browser
+        vars: {CONVERSION: '1'}
+
+  deps:web:
+    internal: true
+    run: once
+    dir: frontend
+    cmds:
+      - npm ci
+
+  build:web:
+    desc: Build the Svelte frontend into frontend/dist
+    run: once
+    deps: [deps:web]
+    dir: frontend
+    cmds:
+      - npm run build
+
+  build:connection:
+    desc: Bundle the offline Android connection screen and server bar
+    run: once
+    deps: [deps:web]
+    dir: frontend
+    cmds:
+      - npm run build -- --mode connection
+
+  build:android:
+    desc: Assemble the Android debug APK
+    deps: [build:connection]
+    run: once
+    preconditions:
+      - sh: test -f "{{.KEYSTORE}}"
+        msg: Restore the debug signing key at {{.KEYSTORE}} before building.
+    dir: android
+    cmds:
+      - ./gradlew :app:assembleDebug
+
+  verify:android:
+    desc: Build the APK and verify its signature against the workspace debug key
+    deps: [build:android]
+    cmds:
+      - |
+        set -eo pipefail
+        cert=$(keytool -exportcert -keystore "{{.KEYSTORE}}" -alias AndroidDebugKey -storepass android | sha256sum | cut -d' ' -f1)
+        signers=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "{{.APK}}")
+        echo "$signers" | grep -Fx "Signer #1 certificate SHA-256 digest: $cert"
+
+  install:android:
+    desc: Build, verify and install the debug APK on the connected device
+    deps: [verify:android]
+    cmds:
+      - '"$ANDROID_HOME/platform-tools/adb" install -r "{{.APK}}"'
+
+  test:android:
+    desc: Run Android debug unit tests
+    dir: android
+    cmds:
+      - ./gradlew :app:testDebugUnitTest
+
+  test:server:
+    desc: Build the frontend and run Python unit and HTTP tests
+    deps: [build:server]
+    cmds:
+      - '"$UV_PROJECT_ENVIRONMENT/bin/python" -m unittest discover -s tests -v'
+
+  test:browser:
+    desc: Run Playwright smoke tests (append -- chromium or -- firefox for one browser)
+    deps: [build:server]
+    env:
+      BROWSER_CONVERSION: '{{.CONVERSION | default .BROWSER_CONVERSION | default "0"}}'
+    cmds:
+      - npm --prefix tests ci
+      - npm --prefix tests run browsers:install
+      - |
+        export NO_PROXY="${NO_PROXY:-${no_proxy:-}},localhost,127.0.0.1,${BROWSER_HOST:-127.0.0.1}"
+        export no_proxy="$NO_PROXY"
+        npm --prefix tests test -- {{.CLI_ARGS}}
