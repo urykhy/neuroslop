@@ -2,9 +2,9 @@
   import { onMount, tick } from 'svelte';
   import { get, set } from 'idb-keyval';
   import { ArrowDownRight, ArrowUpRight, Camera, ChartNoAxesCombined, ChevronLeft, ChevronRight, CircleHelp,
-    Clock3, CloudOff, LayoutDashboard, ReceiptText, Search, Settings, ShoppingBasket, Target, Plus, X, Wifi, Wallet, Trash2 } from 'lucide-svelte';
+    Clock3, CloudOff, LayoutDashboard, Pencil, ReceiptText, Search, Settings, ShoppingBasket, Target, Plus, X, Wifi, Wallet, Trash2 } from 'lucide-svelte';
   import { api, android, native } from './api.js';
-  import { rub as formatRub, localSearch, knownGoods, monthKey, moveMonth, monthLabel, percent, report, productHistory, newId, unitRate, packageKey } from './model.js';
+  import { rub as formatRub, normalize, localSearch, knownGoods, monthKey, moveMonth, monthLabel, percent, report, productHistory, newId, unitRate, packageKey } from './model.js';
   import GoodName from './GoodName.svelte';
   import { localeFor, readLanguage, storeLanguage, translate, translateMessage, categoryName, unitName } from './i18n.js';
 
@@ -28,14 +28,27 @@
   let configured = $state(Boolean(android.server()));
   let query = $state(''), remoteIds = $state(null), queue = $state([]), notice = $state(''), busy = $state(false), uploadInput;
   let selected = $state(null), showSettings = $state(false), detailBusy = $state(false), detailError = $state(''), productQuery = $state(''), product = $state(null);
-  let deletion = $state(), deleteBackdrop;
+  let deletion = $state(), mergeDialog = $state(), backdrop;
+  let markedKeys = $state([]), mergeItems = $state([]), newName = $state(''), priceLimit = $state(40);
+  let priceSort = $state('recent');
+  let nameOrder = $derived(new Intl.Collator(locale, {sensitivity:'base', numeric:true}));
+  let sizeChoice = $state('');
+  let sizes = $derived(new Map(mergeItems.map(i => [packageKey(i.package_size), i.package_size])));
+  let mixedSizes = $derived(sizes.size > 1);
+  let resultSize = $derived(sizeChoice ? sizes.get(sizeChoice) : null);
+  let single = $derived(mergeItems.length === 1);
+  let keep = $derived(mergeItems.find(i => i.name === newName.trim()));
+  let mergeSources = $derived(mergeItems.filter(i => i.name !== newName.trim() ||
+    (resultSize && packageKey(i.package_size) !== sizeChoice)));
   let selectedItemTotal = $derived(selected?.items.reduce((a,i) => a + (i.total || 0), 0) ?? 0);
   let normalizedPrices = $state(false), currentMonth = $state(monthKey(new Date()));
   let searchTimer, noticeTimer, refreshing = false, generation = 0;
   const narrowPrices = matchMedia('(max-width: 760px)');
   let compactPrices = $state(narrowPrices.matches);
-  let productTrigger;
-  const productKey = (item) => `${item.name.toLowerCase()}\0${item.unit}\0${packageKey(item.package_size)}`;
+  let productTrigger, productSearch = $state();
+  const productKey = (item) => `${normalize(item.name)}\0${normalize(item.unit)}\0${packageKey(item.package_size)}`;
+  const packLabel = (size) => size ? `${size.amount.toLocaleString(locale)} ${unit(size.unit)}` : t('Unknown size');
+  const variantLabel = (i) => `${unit(i.unit) || t('per unit')}${i.package_size ? ` · ${packLabel(i.package_size)}` : ''}`;
   let openProductKey = $derived(product ? productKey(product) : null);
   let stats = $derived(report(receipts, month));
   let goods = $derived(knownGoods(receipts, selected?.id));
@@ -51,9 +64,28 @@
     const min = Math.min(...prices), range = Math.max(1, Math.max(...prices) - min);
     return prices.map((price, i) => `${5 + 290 * i / Math.max(1, prices.length - 1)},${prices.every(p => p === min) ? 41 : 72 - 62 * (price - min) / range}`).join(' ');
   });
-  let ideas = $derived([...new Map(localSearch(receipts.filter(r => r.status === 'approved'), productQuery)
-    .flatMap(r => r.items.filter(i => !productQuery || localSearch([{shop:'',items:[i]}], productQuery).length))
-    .filter(i => i.unit_price > 0).map(i => [productKey(i), i])).values()].slice(0, 40));
+  let catalog = $derived.by(() => {
+    const products = new Map();
+    for (const receipt of receipts) {
+      if (receipt.status !== 'approved') continue;
+      for (const item of receipt.items) {
+        const key = productKey(item);
+        if (!products.has(key)) products.set(key, {...item, count:0});
+        products.get(key).count++;
+      }
+    }
+    return products;
+  });
+  let marked = $derived(markedKeys.map(key => catalog.get(key)).filter(Boolean));
+  let ideas = $derived.by(() => {
+    const term = normalize(productQuery);
+    const results = [...catalog.values()].filter(i => normalize(i.name).includes(term) || localSearch([{shop:'',items:[i]}], term).length);
+    if (priceSort !== 'recent') {
+      const direction = priceSort === 'asc' ? 1 : -1;
+      results.sort((a,b) => direction * nameOrder.compare(a.name, b.name));
+    }
+    return results;
+  });
   let scale = $derived(Math.max(10000, Math.ceil(Math.max(stats.total, stats.baseline) / 40000) * 40000));
 
   function tell(text) { notice = text; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => notice = '', 5500); }
@@ -63,6 +95,7 @@
       return;
     }
     page = id;
+    markedKeys = [];
     if (id === 'prices') product = null;
     await tick();
     window.scrollTo(0, 0);
@@ -92,7 +125,10 @@
     row?.focus({preventScroll:true});
   }
   const cacheKey = () => `ledger-v1:${native ? android.server() : location.origin}`;
-  function apply(data) { receipts = data.receipts; budgets = data.budgets; categories = data.categories; }
+  function apply(data) {
+    receipts = data.receipts; budgets = data.budgets; categories = data.categories;
+    if (markedKeys.length) markedKeys = markedKeys.filter(key => catalog.has(key));
+  }
   async function restore() {
     const key = cacheKey();
     const data = await get(key).catch(() => null);
@@ -118,6 +154,7 @@
     window.ledgerBack = () => {
       if (detailBusy) return true;
       if (deletion?.open) {deletion.close(); return true;}
+      if (mergeDialog?.open) {mergeDialog.close(); return true;}
       if (showSettings) {showSettings = false; return true;}
       if (selected) {selected = null; return true;}
       if (page === 'prices' && product && compactPrices) {void closeProduct(); return true;}
@@ -187,13 +224,45 @@
     item.package_size = Number.isFinite(amount) && amount > 0 ? {amount, unit} : null;
     delete item.package_warning;
   }
-  function deletePointer(event) {
-    const outside = event.target === deletion && event.type !== 'pointercancel';
+  function openMerge(items) {
+    mergeItems = [...items];
+    newName = mergeItems[0].name;
+    sizeChoice = '';
+    detailError = '';
+    mergeDialog.showModal();
+  }
+  async function mergeProducts() {
+    if (!online || detailBusy || !mergeSources.length || !newName.trim()) return;
+    detailBusy = true; detailError = '';
+    try {
+      const destination = keep ? {target:keep.name} : {new_name:newName.trim()};
+      const {unit, package_size} = mergeItems[0];
+      const request = mixedSizes ? {
+        unit, new_name:newName.trim(), result_size:resultSize,
+        variants:mergeItems.map(({name, count, package_size}) => ({name, count, package_size:package_size ?? null})),
+      } : {...destination, unit, package_size:package_size ?? null,
+        sources:mergeSources.map(({name, count}) => ({name, count}))};
+      await api('/api/merge_products', request);
+      if (single) {
+        const key = productKey(mergeItems[0]);
+        if (openProductKey === key) product = null;
+        markedKeys = markedKeys.filter(k => k !== key);
+      } else {
+        product = null; markedKeys = [];
+      }
+      generation++;
+      await refresh();
+      mergeDialog.close(); tell(single ? 'Product renamed' : 'Products merged');
+    } catch (e) { detailError = e.message; void refresh(); }
+    finally { detailBusy = false; }
+  }
+  function dialogPointer(event) {
+    const outside = event.target === event.currentTarget && event.type !== 'pointercancel';
     if (event.type === 'pointerdown') {
-      deleteBackdrop = outside && event.button === 0 ? event.pointerId : undefined;
-    } else if (event.pointerId === deleteBackdrop) {
-      deleteBackdrop = undefined;
-      if (outside && !detailBusy) deletion.close();
+      backdrop = outside && event.button === 0 ? event.pointerId : undefined;
+    } else if (event.pointerId === backdrop) {
+      backdrop = undefined;
+      if (outside && !detailBusy) event.currentTarget.close();
     }
   }
   async function modify(action) {
@@ -219,7 +288,7 @@
     const error = android.configure(server.trim());
     if (error) return tell(error);
     server = android.server(); configured = Boolean(server); showSettings = false; generation++; online = false;
-    receipts = []; budgets = {}; last = ''; selected = null; product = null;
+    receipts = []; budgets = {}; last = ''; selected = null; product = null; markedKeys = [];
     void restore(); void refresh();
   }
   const dateLabel = (d) => d ? new Date(d).toLocaleDateString(locale, {day:'numeric', month:'short', year:'numeric'}) : t('Date not detected');
@@ -328,13 +397,84 @@
       </article>{/each}</div>
     <div class="banner advice"><CircleHelp size={21}/><div><strong>{t('How to set a limit')}</strong><p>{t('Start with typical spending in recent full months. Leave room for irregular purchases, and lower limits only where you’re ready to change your habits.')}</p></div></div>
   {:else}
-    <section class="heading"><div><div class="eyebrow"><span></span> {t('PURCHASE HISTORY')}</div><h1>{t('Product prices')}<span>.</span></h1><p>{t('Compare unit prices paid on reviewed receipts.')}</p></div></section>
-    <div class="dashboard-grid prices-grid"><section class="card prices-list"><label class="search"><Search size={20}/><input bind:value={productQuery} aria-label={t('Find a product')} placeholder={t('Find a product…')}/></label>
-      {#each ideas as idea (productKey(idea))}
+    <section class="heading"><div><div class="eyebrow"><span></span> {t('PURCHASE HISTORY')}</div><h1>{t('Product prices')}<span>.</span></h1><p>{t('Compare unit prices paid on reviewed receipts.')}</p></div>
+    </section>
+    <dialog class="deletion merge" bind:this={mergeDialog} aria-labelledby="merge-heading"
+      onpointerdown={dialogPointer} onpointerup={dialogPointer} onpointercancel={dialogPointer}
+      oncancel={event => {if (detailBusy) event.preventDefault();}} onclose={() => {backdrop = undefined; mergeItems = [];}}>
+      <form onsubmit={event => {event.preventDefault(); void mergeProducts();}}>
+        <h2 id="merge-heading">{t(single ? 'Rename product' : 'Merge duplicates')}</h2>
+        {#if single}
+          <p>{mergeItems[0].name} · {variantLabel(mergeItems[0])}</p>
+        {:else}
+          <p>{t('Choose an existing name or enter a new one.')}</p>
+          <div class="merge-list">
+            {#each [...new Set(mergeItems.map(i => i.name))] as name (name)}
+              <label class="merge-row">
+                <input type="radio" name="keep" checked={keep?.name === name} disabled={detailBusy}
+                  onchange={() => {newName = name; detailError = '';}} />
+                <span>{name}{#if mixedSizes}<small> · {mergeItems.filter(i => i.name === name).map(i => packLabel(i.package_size)).join(', ')}</small>{/if}</span>
+              </label>
+            {/each}
+          </div>
+        {/if}
+        <label class="merge-summary">{t(single ? 'New name' : 'Merged product name')}
+          <input bind:value={newName} maxlength="250" disabled={detailBusy} oninput={() => detailError = ''}/>
+        </label>
+        {#if mixedSizes}
+          <label class="merge-summary">{t('Pack size')}
+            <select bind:value={sizeChoice} disabled={detailBusy} onchange={() => detailError = ''}>
+              <option value="">{t('Keep original sizes')}</option>
+              {#each [...sizes] as [key, size]}{#if size}<option value={key}>{packLabel(size)}</option>{/if}{/each}
+            </select>
+          </label>
+          <p class:muted={!resultSize} class:error={resultSize}>{resultSize
+            ? t('All selected purchases will use {size}. This changes calculated prices per kg or litre.', {size:packLabel(resultSize)})
+            : t('Each size keeps its own price history. Choose one size only to correct inaccurate sizes.')}</p>
+        {/if}
+        <small aria-live="polite">{t('Reviewed lines to update across all stores: {n}', {n:mergeSources.reduce((n,i) => n + i.count, 0)})}</small>
+        {#if detailError}<p class="error" role="alert">{message(detailError)}</p>{/if}
+        {#if !online}<p class="muted">{t('Reconnect to make changes.')}</p>{/if}
+        <div class="form-actions">
+          <button class="secondary" type="button" disabled={detailBusy} onclick={() => mergeDialog.close()}>{t('Cancel')}</button>
+          <button class="primary" type="submit" disabled={!online || detailBusy || !newName.trim() || !mergeSources.length}>{t(single ? 'Rename' : 'Merge')}</button>
+        </div>
+      </form>
+    </dialog>
+    <div class="dashboard-grid prices-grid"><section class="card prices-list">
+      <div class="product-filters">
+        <div class="search">
+          <Search size={20}/>
+          <input type="search" bind:this={productSearch} bind:value={productQuery} oninput={() => priceLimit = 40} aria-label={t('Find a product')} placeholder={t('Find a product…')}/>
+          {#if productQuery}
+            <button type="button" class="icon" aria-label={t('Clear search')} title={t('Clear search')}
+              onclick={() => {productQuery = ''; priceLimit = 40; productSearch.focus();}}><X size={18}/></button>
+          {/if}
+        </div>
+        <select aria-label={t('Sort products')} bind:value={priceSort}>
+          <option value="recent">{t('Most recent')}</option>
+          <option value="asc">{t('Name A–Z')}</option>
+          <option value="desc">{t('Name Z–A')}</option>
+        </select>
+      </div>
+      <div class="product-actions" class:pinned={marked.length > 0}>
+        {#if marked.length}<button class="text-button" onclick={() => markedKeys = []}>{t('Clear selection ({n})', {n:marked.length})}</button>{/if}
+        <button class="secondary" disabled={!online || marked.length < 2} onclick={() => openMerge(marked)}>{t('Merge duplicates')}</button>
+      </div>
+      <p class="search-note">{t(!online ? 'Reconnect to make changes.' : 'Check products with the same selling unit to merge them. Pack sizes can differ.')}</p>
+      {#each ideas.slice(0,priceLimit) as idea (productKey(idea))}
+        {@const key = productKey(idea)}
         {@const expanded = compactPrices && openProductKey === productKey(idea)}
-        <button class="receipt-row price-row" class:expanded aria-expanded={compactPrices ? expanded : undefined} aria-controls={expanded ? 'inline-price-history' : undefined} onclick={(event) => showProduct(idea, event)}><span class="row-icon"><ShoppingBasket size={17}/></span><div class="row-text"><strong>{idea.name}</strong><small>{idea.unit ? unit(idea.unit) : t('per unit')}{idea.package_size ? ` · ${idea.package_size.amount.toLocaleString(locale)} ${unit(idea.package_size.unit)}` : ''}</small></div><ChevronRight class="price-caret" size={16}/></button>
+        <div class="product-row">
+          <label><input type="checkbox" aria-label={`${idea.name} · ${variantLabel(idea)}`} checked={markedKeys.includes(key)}
+            disabled={!online || (marked.length > 0 && normalize(idea.unit) !== normalize(marked[0].unit))}
+            onchange={event => markedKeys = event.currentTarget.checked ? [...markedKeys, key] : markedKeys.filter(k => k !== key)}/></label>
+          <button class="receipt-row price-row" class:expanded aria-expanded={compactPrices ? expanded : undefined} aria-controls={expanded ? 'inline-price-history' : undefined} onclick={(event) => showProduct(idea, event)}><div class="row-text"><strong>{idea.name}</strong><small>{variantLabel(idea)}</small></div><ChevronRight class="price-caret" size={16}/></button>
+          <button class="icon rename-product" disabled={!online} title={t('Rename')} aria-label={t('Rename {product}', {product:`${idea.name} · ${variantLabel(idea)}`})} onclick={() => openMerge([idea])}><Pencil size={17}/></button>
+        </div>
         {#if expanded}<section id="inline-price-history" class="inline-prices" aria-label={t('Price history for {product}', {product:idea.name})}><span class="tag">{t('UNIT PRICE')}</span>{@render priceHistory()}</section>{/if}
       {:else}<div class="empty"><p>{t('No matching products on reviewed receipts.')}</p></div>{/each}
+      {#if ideas.length > priceLimit}<button class="text-button" onclick={() => priceLimit += 40}>{t('Show more products')}</button>{/if}
     </section>{#if !compactPrices}<section class="card price-details"><span class="tag">{t('UNIT PRICE')}</span><h2>{product?.name || t('Choose a product')}</h2>{@render priceHistory()}</section>{/if}</div>
   {/if}
 </main>
@@ -384,8 +524,8 @@
       </form>
     </div></div></div>
   <dialog class="deletion" bind:this={deletion} aria-labelledby="delete-heading" aria-describedby="delete-warning"
-    onpointerdown={deletePointer} onpointerup={deletePointer} onpointercancel={deletePointer}
-    oncancel={event => {if (detailBusy) event.preventDefault();}} onclose={() => deleteBackdrop = undefined}>
+    onpointerdown={dialogPointer} onpointerup={dialogPointer} onpointercancel={dialogPointer}
+    oncancel={event => {if (detailBusy) event.preventDefault();}} onclose={() => backdrop = undefined}>
     <div>
       <h2 id="delete-heading">{t('Delete receipt')}</h2>
       <p id="delete-warning">{t('Delete the receipt and its original photo from the server?')}</p>
@@ -408,8 +548,29 @@
 <style>
   .deletion { width: min(400px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 16px; background: var(--paper); color: inherit; }
   .deletion::backdrop { background: #19241988; }
-  .deletion > div { padding: 20px; }
-  .deletion p { margin: 12px 0; line-height: 1.5; }
+  .deletion > div, .deletion > form { padding: 20px; }
+  .deletion p { margin: 12px 0; line-height: 1.5; overflow-wrap: anywhere; }
+  .merge { width: min(520px, calc(100% - 28px)); font-size: 14px; }
+  .merge-list { max-height: 38dvh; overflow-y: auto; }
+  .product-filters, .product-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .product-filters .search { flex: 1 1 150px; margin: 0; min-width: 0; }
+  .product-filters input { min-width: 0; }
+  .product-filters input::-webkit-search-cancel-button { display: none; }
+  .product-filters .icon { flex: 0 0 44px; min-height: 44px; margin: -3px -9px -3px 0; }
+  .product-filters select { min-height: 46px; padding: 0 6px; font-size: 13px; color: var(--ink); background: var(--paper); border: 1px solid var(--border); border-radius: 10px; }
+  .product-actions.pinned { position: sticky; top: 0; z-index: 1; flex-wrap: nowrap; background: var(--paper); padding-block: 6px; margin-block: -6px 6px; box-shadow: 0 1px var(--border); }
+  .product-actions .text-button { white-space: normal; min-height: 40px; }
+  .product-actions .secondary { margin-left: auto; }
+  .pinned ~ .product-row :is(input, button) { scroll-margin-top: 72px; }
+  .product-row { display: flex; border-top: 1px solid var(--border); }
+  .product-row label { display: grid; place-items: center; flex: 0 0 44px; cursor: pointer; }
+  .product-row button { min-width: 0; border-top: 0; }
+  .product-row .rename-product { flex: 0 0 44px; min-height: 48px; }
+  .merge-row { display: flex; align-items: center; gap: 10px; min-height: 48px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; cursor: pointer; }
+  .merge-row input, .product-row input { flex: none; width: 20px; height: 20px; accent-color: var(--green); }
+  .merge-summary { display: block; margin-top: 12px; line-height: 1.5; }
+  .merge-summary input, .merge-summary select { display: block; width: 100%; margin: 4px 0; min-height: 44px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; }
+  .merge .form-actions { position: sticky; bottom: 0; background: var(--paper); }
   .deletion .form-actions { justify-content: flex-end; }
   .deletion button { min-height: 48px; }
 </style>

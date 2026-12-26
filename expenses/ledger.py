@@ -326,6 +326,85 @@ class Store:
         record_review(db, row['id'], shop, items)
         self.index(db, row['id'])
 
+    def merge_products(self, payload):
+        def normalized(text):
+            return text.strip().lower().replace('ё', 'е')
+
+        def pack_key(pack):
+            return (pack['amount'], pack['unit']) if pack else None
+
+        try:
+            rename = 'new_name' in payload
+            target, unit = payload['new_name' if rename else 'target'], payload['unit']
+            mixed = 'variants' in payload
+            if mixed:
+                # All selected variants, including the preferred name, have their own counts.
+                if not rename:
+                    raise ValueError
+                sources = payload['variants']
+            else:
+                size = validate_size(payload['package_size'])
+                # Older Android builds send a single source.
+                sources = payload['sources'] if 'sources' in payload else [dict(name=payload['source'], count=payload['count'])]
+            if (not isinstance(target, str) or not target.strip() or len(target.strip()) > 250 or not isinstance(unit, str)
+                    or not isinstance(sources, list) or not sources):
+                raise ValueError
+            target = target.strip()
+            target_key = normalized(target)
+            expected = {}
+            for entry in sources:
+                name, count = entry['name'], entry['count']
+                if not isinstance(name, str) or not name.strip() or type(count) is not int or count < 1:
+                    raise ValueError
+                pack = validate_size(entry['package_size']) if mixed else size
+                key = (normalized(name), pack_key(pack))
+                if (not rename and key[0] == target_key) or key in expected:
+                    raise ValueError
+                expected[key] = count
+            sizes = {pack for _, pack in expected}
+            result_size = validate_size(payload['result_size']) if 'result_size' in payload else None
+            if mixed and len(sizes) < 2:
+                raise ValueError
+            if result_size and (not mixed or pack_key(result_size) not in sizes):
+                raise ValueError
+            destinations = {pack_key(result_size)} if result_size else sizes
+        except (KeyError, TypeError, ValueError):
+            raise cp.HTTPError(400, 'Invalid merge') from None
+
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            changes = []
+            found_target = False
+            matched = dict.fromkeys(expected, 0)
+            for row in db.execute("SELECT id, shop, items FROM receipt WHERE status='approved'"):
+                items = json.loads(row['items'])
+                changed = False
+                for item in items:
+                    if normalized(item.get('unit', '')) != normalized(unit):
+                        continue
+                    # Legacy receipts infer pack size from the old name.
+                    pack = item['package_size'] if 'package_size' in item else package_size(item['name'])
+                    key = (normalized(item['name']), pack_key(pack))
+                    if key in expected:
+                        item.update(name=target, package_size=result_size or pack)
+                        matched[key] += 1
+                        changed = True
+                    elif key[1] not in destinations:
+                        continue
+                    elif rename and key[0] == target_key:
+                        raise cp.HTTPError(409, 'This name is already in use. Select that product too or choose another name.')
+                    elif item['name'] == target:
+                        found_target = True
+                if changed:
+                    changes.append((row, items))
+            if (not rename and not found_target) or matched != expected:
+                raise cp.HTTPError(409, 'Products changed. Reopen the merge dialog.')
+            for row, items in changes:
+                db.execute('UPDATE receipt SET items=? WHERE id=?', (json.dumps(items, ensure_ascii=False), row['id']))
+                record_review(db, row['id'], row['shop'], items)
+                self.index(db, row['id'])
+        return dict(merged=sum(matched.values()))
+
     def snapshot(self):
         with self.db() as db:
             db.execute('BEGIN')
@@ -510,6 +589,13 @@ class API:
         if action == 'delete':
             (self.store.photos / f'{rid}.{row["ext"]}').unlink(missing_ok=True)
         return dict(ok=True)
+
+    @cp.expose
+    @cp.tools.allow(methods=['POST'])
+    @cp.tools.json_in()
+    @cp.tools.json_out()
+    def merge_products(self):
+        return self.store.merge_products(cp.request.json)
 
     @cp.expose
     @cp.tools.allow(methods=['POST'])

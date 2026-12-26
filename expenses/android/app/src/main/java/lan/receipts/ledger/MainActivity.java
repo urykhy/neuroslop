@@ -153,7 +153,8 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void request(String id, String path, String payload) {
             if (!id.matches(Outbox.ID)) return;
-            boolean write = path.matches("/api/change\\?id=" + Outbox.ID) || path.equals("/api/budget");
+            boolean write = path.matches("/api/change\\?id=" + Outbox.ID) || path.equals("/api/budget")
+                || path.equals("/api/merge_products");
             boolean read = path.equals("/api/snapshot") || path.matches("/api/receipt\\?id=" + Outbox.ID)
                 || path.matches("/api/search\\?q=[A-Za-z0-9%_.!~*'()\\-]{0,3000}");
             if ((!write && !read) || (write && payload.isEmpty()) || (!write && !payload.isEmpty()) || payload.length() > 1000000) {
