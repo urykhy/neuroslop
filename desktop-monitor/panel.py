@@ -53,7 +53,7 @@ DEMO = {
                Meter('Core 1500 MHz', 100 * 1500 / 1800), Meter('Mem 3800 MHz', 100 * 3800 / 4000)],
     'Memory': [Meter('RAM 19%', 19), Meter('Swap file 8%', 8),
                Meter('ZRAM swap 24%', 24), Meter('ZRAM cache 34%', 34)],
-    'Free space': [Meter('/: 118 GiB free', 34), Meter('/u01: 7.3 GiB free · LOW', 97, True),
+    'Free space': [Meter('/: 118 GiB free', 34), Meter('/u01: LOW 7.3 GiB', 97, True),
                    Meter('/u02: 415 GiB free', 58), ('/u03: not mounted', True)],
     'Disk busy': {'259:0': 11, '8:0': 78, '8:16': 4},
     'Drive temperatures': [DiskTemperature('Samsung 980', 39, ('259:0',)),
@@ -190,7 +190,9 @@ class Panel:
         optional = {'Weather': 'weather', 'Audacious': 'media', 'Temperature': 'gpu', 'NVIDIA': 'gpu', 'Mail': 'mail'}
         sections = [title for title in ORDER if demo or title not in optional or cfg[optional[title]]['enabled']]
         # A regular block spans two grid columns; compact blocks need only one.
-        columns = 2 * min(len(sections), max(1, self.geometry.width // 190))
+        self.compact = cfg['appearance'].get('compact', self.geometry.height <= 600)
+        section_width = 170 if self.compact else 190
+        columns = 2 * min(len(sections), max(1, self.geometry.width // section_width))
         column = row = 0
         for title in sections:
             span = 1 if title in COMPACT_SECTIONS else 2
@@ -372,7 +374,7 @@ class Panel:
                 continue
             for col, (arrow, rate) in enumerate(zip(('↓', '↑'), row.rates), 1):
                 speed = Gtk.Label(label=f'{arrow}{format_rate(rate)}', xalign=1)
-                speed.set_width_chars(7)
+                speed.set_width_chars(6 if self.compact else 7)
                 grid.attach(speed, col, index, 1, 1)
         return grid
 
@@ -409,7 +411,8 @@ class Panel:
         return grid
 
     def weather_grid(self, rows):
-        grid = Gtk.Grid(column_spacing=3)
+        grid = Gtk.Grid(column_spacing=2 if self.compact else 3)
+        precipitation = 'Precip' if self.compact else 'Rain/snow'
         grid.get_style_context().add_class('weather-grid')
         for index, row in enumerate(rows):
             start = index * 2
@@ -424,7 +427,7 @@ class Panel:
                     icon.set_pixel_size(self.weather_icon_size)
                     icon.get_style_context().add_class('weather-icon')
             grid.attach(icon, 0, start, 1, 1)
-            for offset, (name, value) in enumerate(((when, f'{temperature} ({feels})'), ('Rain/snow', precip))):
+            for offset, (name, value) in enumerate(((when, f'{temperature} ({feels})'), (precipitation, precip))):
                 for column, text in enumerate((name, value), start=1):
                     cell = Gtk.Label(label=text, xalign=column - 1)
                     cell.set_ellipsize(Pango.EllipsizeMode.END)
@@ -633,7 +636,8 @@ class Panel:
                     box.set_has_tooltip(False)
                 continue
             network_rows = title == 'Network' and all(isinstance(row, NetworkRow) for row in lines)
-            for index, row in enumerate([HEADINGS.get(title, title), *([] if network_rows else lines)]):
+            heading = 'Disk busy' if self.compact and title == 'Disk utilization' else HEADINGS.get(title, title)
+            for index, row in enumerate([heading, *([] if network_rows else lines)]):
                 if isinstance(row, MailCounts):
                     box.pack_start(self.mail_grid(row), False, False, 0)
                     continue
@@ -669,6 +673,22 @@ class Panel:
                 resource = next((resource for prefix, resource in PROCESS_HOVERS.get(title, ())
                                  if meter and caption.startswith(prefix)), None)
                 label = Gtk.Label(label=caption, xalign=0)
+                # Shrink the mount path, never the capacity or warning.
+                if title == 'Free space' and index and ': ' in caption:
+                    path, _, reading = caption.rpartition(': ')
+                    line = Gtk.Box(spacing=4)
+                    line.set_tooltip_text(caption)
+                    mount = Gtk.Label(label=path + ':', xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+                    label.set_text(reading)
+                    line.pack_start(mount, False, False, 0)
+                    line.pack_start(label, False, False, 0)
+                    if warning:
+                        mount.get_style_context().add_class('warning')
+                        label.get_style_context().add_class('warning')
+                    box.pack_start(line, False, False, 0)
+                    if meter:
+                        box.pack_start(self.progress_bar(meter), False, False, 0)
+                    continue
                 if title == 'Kernel' and meter:
                     label.set_line_wrap(True)
                     label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
@@ -716,7 +736,8 @@ class Panel:
 
     def clock(self):
         now = datetime.now()
-        self.update({'Clock': [now.strftime('%A, %d %B'), now.strftime('%H:%M')]})
+        date = now.strftime('%a, %d %b' if self.compact else '%A, %d %B')
+        self.update({'Clock': [date, now.strftime('%H:%M')]})
         return True
 
     def poll(self):

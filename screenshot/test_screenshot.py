@@ -21,6 +21,44 @@ def image():
 
 class EditorTests(unittest.TestCase):
     @unittest.skipUnless(app.Gdk.Display.get_default(), "requires a display")
+    def test_close_checks_unsaved_edits_and_save_result(self):
+        editor = app.Editor(image())
+        editor.show_all()
+        response = app.Gtk.ResponseType
+        try:
+            with patch.object(app.Gtk.MessageDialog, 'run') as prompt:
+                self.assertFalse(editor.on_delete())
+                editor.doc.change((0, 0, 24, 16), ())
+                editor.doc.undo()
+                self.assertFalse(editor.on_delete())
+                prompt.assert_not_called()
+                editor.doc.redo()
+                prompt.return_value = response.CANCEL
+                self.assertTrue(editor.on_delete())
+                editor.new_capture()
+                self.assertTrue(editor.get_visible())
+                prompt.return_value = response.REJECT
+                self.assertFalse(editor.on_delete())
+                prompt.return_value = response.ACCEPT
+                with patch.object(app.Gtk, 'FileChooserDialog') as chooser, tempfile.TemporaryDirectory() as folder:
+                    dialog = chooser.return_value
+                    dialog.run.return_value = response.CANCEL
+                    self.assertTrue(editor.on_delete())
+                    dialog.run.return_value = response.ACCEPT
+                    path = Path(folder) / 'crop.png'
+                    dialog.get_filename.return_value = str(path)
+                    with patch.object(app, 'save_image', side_effect=OSError('full')), patch.object(editor, 'error') as error:
+                        self.assertTrue(editor.on_delete())
+                        error.assert_called_once()
+                    self.assertNotEqual(editor.doc.state, editor.saved_state)
+                    self.assertFalse(editor.on_delete())
+                    self.assertEqual(editor.doc.state, editor.saved_state)
+                    self.assertEqual(GdkPixbuf.Pixbuf.new_from_file(str(path)).get_width(), 24)
+        finally:
+            with patch.object(app.Gtk, 'main_quit'):
+                editor.destroy()
+
+    @unittest.skipUnless(app.Gdk.Display.get_default(), "requires a display")
     def test_ocr_results_icon_actions(self):
         editor = app.Editor(image())
         editor.show_all()

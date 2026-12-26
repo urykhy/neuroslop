@@ -19,7 +19,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 gi.require_version('GdkX11', '3.0')
 gi.require_version('GdkPixbuf', '2.0')
-from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk
+from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, Pango
 from Xlib import X, XK, Xatom, display, error
 from Xlib.ext import xfixes
 from Xlib.protocol import event
@@ -445,6 +445,29 @@ def preview(data):
     return text if len(text) <= 64 and len(data) <= 512 else text[:63] + '…'
 
 
+def history_row(entry, newest, thumbnails):
+    row = Gtk.MenuItem()
+    box = Gtk.Box(spacing=8)
+    row.add(box)
+    marker = Gtk.Image.new_from_icon_name('object-select-symbolic', Gtk.IconSize.MENU)
+    marker.set_opacity(1 if newest else 0)
+    box.pack_start(marker, False, False, 0)
+    if entry.dimensions:
+        width, height = entry.dimensions
+        caption = f'PNG · {width} × {height}'
+        image = Gtk.Image.new_from_icon_name('image-x-generic', Gtk.IconSize.MENU)
+        box.pack_end(image, False, False, 0)
+        if width * height <= THUMBNAIL_PIXELS and max(width, height) <= 8192:
+            image.set_size_request(*THUMBNAIL_SIZE)
+            thumbnails.append((image, entry.data))
+    else:
+        caption = preview(entry.data)
+    label = Gtk.Label(label=caption, xalign=0, max_width_chars=48, ellipsize=Pango.EllipsizeMode.END)
+    box.pack_start(label, True, True, 0)
+    row.get_accessible().set_name(('Latest: ' if newest else '') + caption)
+    return row
+
+
 class Tray:
     def __init__(self, sync, terminals, custom_icon=None):
         self.sync = sync
@@ -502,24 +525,9 @@ class Tray:
             menu.append(item)
 
         for i, entry in enumerate(self.sync.history):
-            marker = '●  ' if i == 0 else '    '
-            activate = lambda _item, entry=entry: self.activate(menu, entry, focus, terminal)
-            if entry.dimensions:
-                width, height = entry.dimensions
-                row = Gtk.MenuItem()
-                box = Gtk.Box(spacing=8)
-                image = Gtk.Image.new_from_icon_name('image-x-generic', Gtk.IconSize.MENU)
-                label = Gtk.Label(label=f'{marker}PNG · {width} × {height}', xalign=0)
-                box.pack_start(image, False, False, 0)
-                box.pack_start(label, True, True, 0)
-                row.add(box)
-                row.connect('activate', activate)
-                menu.append(row)
-                if width * height <= THUMBNAIL_PIXELS and max(width, height) <= 8192:
-                    image.set_size_request(*THUMBNAIL_SIZE)
-                    thumbnails.append((image, entry.data))
-            else:
-                append(marker + preview(entry.data), activate)
+            row = history_row(entry, i == 0, thumbnails)
+            row.connect('activate', lambda _item, entry=entry: self.activate(menu, entry, focus, terminal))
+            menu.append(row)
         if not self.sync.history:
             append('(No clipboard history)')
         menu.append(Gtk.SeparatorMenuItem())

@@ -93,13 +93,15 @@
         <strong>{summary}</strong>
         <p>Only empty HTTP 204 responses count as successful.</p>
       {:else}
-      <label>Recent attempts · last 10 this session
-        <select bind:value={index} onchange={() => copy = ''}>
+        <p id="attempts-heading">Recent attempts · last 10 this session</p>
+        <div class="attempts" role="group" aria-labelledby="attempts-heading">
           {#each history as item, i}
-            <option value={i}>#{item.request} · {new Date(item.time).toLocaleTimeString()} · {item.status || 'Resolving…'}</option>
+            <button aria-pressed={i === index} onclick={() => { index = i; copy = ''; }}>
+              #{item.request} · {new Date(item.time).toLocaleTimeString()} · {item.status || 'Resolving…'}
+              {#if i === index}<b aria-hidden="true">✓</b>{/if}
+            </button>
           {/each}
-        </select>
-      </label>
+        </div>
       {/if}
       <dl>
         {#each metrics as [label, value]}
@@ -128,9 +130,13 @@
 </Modal>
 
 <style>
-  button,select,textarea{font:inherit;font-size:14px;min-height:var(--touch-target);background:white;color:inherit;padding:8px;border:1px solid var(--control-border);border-radius:var(--control-radius)}
+  button,textarea{font:inherit;font-size:14px;min-height:var(--touch-target);background:white;color:inherit;padding:8px;border:1px solid var(--control-border);border-radius:var(--control-radius)}
   .primary{background:var(--accent);color:white}
-  select,textarea{display:block;width:100%;margin-top:5px}
+  .attempts{max-height:160px;overflow:auto;border:1px solid var(--control-border);border-radius:var(--control-radius)}
+  .attempts button{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;text-align:left;border:0;border-radius:0;outline-offset:-3px}
+  .attempts button+button{border-top:1px solid var(--border)}
+  .attempts button[aria-pressed=true]{background:#e6eee2;color:var(--accent)}
+  textarea{display:block;width:100%;margin-top:5px}
   textarea{height:100px;margin-bottom:12px}
   label,p,ol{font-size:13px;color:#52604f}
   p{margin:4px 0 10px}

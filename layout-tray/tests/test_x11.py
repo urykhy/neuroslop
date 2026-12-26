@@ -56,6 +56,7 @@ class X11Tests(unittest.TestCase):
         tray.icon.emit('activate')
         self.assertEqual(x11.group(), 1)
         self.assertIn('RU', tray.icon.props.tooltip_text)
+        self.assertEqual(tray.current_layout.get_label(), tray.icon.props.tooltip_text)
         self.assertEqual(tray.icon.props.pixbuf, tray.flags['ru'])
 
         focus(second)
@@ -97,7 +98,10 @@ class X11Tests(unittest.TestCase):
 
         tray.icon.emit('popup-menu', 3, Gtk.get_current_event_time())
         self.assertTrue(tray.menu.get_visible())
-        about, exit_item = tray.menu.get_children()
+        current, separator, about, exit_item = tray.menu.get_children()
+        self.assertFalse(current.get_sensitive())
+        self.assertEqual(current.get_label(), 'EN — English (US)')
+        self.assertIsInstance(separator, Gtk.SeparatorMenuItem)
         self.assertEqual((about.get_label(), exit_item.get_label()), ('About', 'Exit'))
         tray.menu.popdown()
         about.activate()

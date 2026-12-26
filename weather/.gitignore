@@ -1,5 +1,6 @@
 .dev/
-node_modules/
+node_modules
 dist/
 android/.gradle/
 android/build/
+*.jpeg

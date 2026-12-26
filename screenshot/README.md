@@ -26,6 +26,8 @@ Print :Exec /usr/bin/python3 /absolute/path/to/screenshot.py
 
 ## Use
 
+Closing the editor or starting another capture with unsaved edits offers **Save…**, **Discard**, and **Cancel**. Cancelling the file chooser or a failed save keeps the current editor open. Copying or uploading does not mark edits as saved.
+
 - Press the hotkey and drag to select a region. Drag an edge or corner to resize it, drag inside to move it, or drag away from the selection to start over. The overlay updates its dimensions in pixels as you drag. Press **Enter** or double-click inside to capture; press **Esc** to cancel.
 - The Excalidraw-inspired editor has a centered icon toolbar, a properties strip, and a dotted workspace. The window fits the capture up to the monitor's usable area. Small images are centered; larger images scroll at their original size. The dots and controls are never exported. Hover over the tool icons for names and shortcuts: **Select** (V), **Crop** (C), **Pen** (P), **Arrow** (A), **Rectangle** (R), **Highlighter** (H), and **Text** (T). Crop shows the new dimensions as you drag and applies on release. Choose a preset annotation size from the `px` dropdown. Use **Undo** / **Redo** (Ctrl+Z / Ctrl+Shift+Z) to revert or restore edits, including crops.
 - Use **Select** (the pointer icon) and drag a drawing or text block to move it. Click an annotation to show its handles, then drag a corner to resize it. With an annotation selected, press **Delete** to remove it, or use **Color** and **Size** to change its color and stroke width or font size. Dragging a text box's handles changes its wrapping area instead of its font size. These edits are undoable and do not change the defaults for new annotations.

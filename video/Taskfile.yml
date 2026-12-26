@@ -7,7 +7,6 @@ vars:
 
 # Prefer explicit settings, then a workspace toolchain if present.
 env:
-  VIDEO_DEBUG_KEYSTORE: '{{.KEYSTORE}}'
   ANDROID_HOME:
     sh: |
       sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
@@ -131,13 +130,19 @@ tasks:
 
   test:browser:
     desc: Run Playwright smoke tests (append -- chromium or -- firefox for one browser)
-    deps: [build:server]
+    deps: [build:server, test:connection]
     env:
       BROWSER_CONVERSION: '{{.CONVERSION | default .BROWSER_CONVERSION | default "0"}}'
     cmds:
-      - npm --prefix tests ci
-      - npm --prefix tests run browsers:install
       - |
         export NO_PROXY="${NO_PROXY:-${no_proxy:-}},localhost,127.0.0.1,${BROWSER_HOST:-127.0.0.1}"
         export no_proxy="$NO_PROXY"
         npm --prefix tests test -- {{.CLI_ARGS}}
+
+  test:connection:
+    desc: Check the Android connection screens with a mocked WebView bridge
+    deps: [build:connection]
+    cmds:
+      - npm --prefix tests ci
+      - npm --prefix tests run browsers:install
+      - node tests/connection.cjs

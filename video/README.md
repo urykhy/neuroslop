@@ -97,7 +97,9 @@ export ANDROID_HOME="$HOME/Android/Sdk"  # adjust if installed elsewhere
 task test:android install:android
 ```
 
-Debug builds require `.dev/android-user/debug.keystore` in the repository root instead of your home directory. Keep this file private and back it up. To update an existing installation, use the same keystore that signed it. `task verify:android` builds `android/app/build/outputs/apk/debug/app-debug.apk` and checks its signature against this key without installing it.
+Debug builds use `.dev/android-user/debug.keystore` in the project directory by default. Set `VIDEO_DEBUG_KEYSTORE` to the absolute path of an existing key to override it. Keep this file private and back it up. To update an existing installation, use the same keystore that signed it. `task verify:android` builds `android/app/build/outputs/apk/debug/app-debug.apk` and checks its signature against this key without installing it.
+
+The APK build runs `task build:connection` to bundle the Svelte address form, server bar and retry screen. These work without the Debian server and run separately from its catalog. Use `task test:connection` to exercise them with a mock Android bridge. Rebuilding the APK does not update the server-hosted catalog.
 
 To verify the setup, pause in the app and check **Resume** in the catalog or in a browser; then finish an episode and check that the next one opens when `auto_next` is enabled. You can still open videos from Firefox or Chrome with **External playback → Open in Library Companion**. After you confirm the server with **Connect and play**, the app remembers that address and loads its catalog the next time you open it. You can also tap **Open library** directly in the player. If Firefox won't open the app, go to **Settings → Open links in apps** and choose **Ask before opening** or **Always**. **Open in Android player** remains available for VLC or another installed player, without shared progress.
 

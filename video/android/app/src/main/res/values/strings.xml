@@ -1,14 +1,6 @@
 <resources>
     <string name="app_name">Video Library Companion</string>
     <string name="library_name">Local Video Library</string>
-    <string name="server">Server</string>
-    <string name="server_help">Enter the library address on your Wi-Fi network. Use this app only with a server you trust.</string>
-    <string name="server_example">http://192.168.1.50:8080</string>
-    <string name="bad_server">Enter an HTTP or HTTPS address with no path, for example http://192.168.1.50:8080</string>
-    <string name="connect">Connect</string>
-    <string name="retry_library">Retry connection</string>
-    <string name="open_library_error">Could not open %1$s. Check the server address and Wi-Fi, then try again.</string>
-    <string name="update_webview">Update Android System WebView (or Chrome if it provides WebView on your device), then try again.</string>
     <string name="open_from_browser">Open a video in the library website, then tap External playback → Open in Library Companion.</string>
     <string name="confirm_library">Play from this library?\n%1$s</string>
     <string name="connect_and_play">Connect and play</string>

@@ -1,6 +1,7 @@
 version: '3'
 
 env:
+  PLAYWRIGHT_BROWSERS_PATH: '{{.ROOT_DIR}}/.dev/browsers'
   UV_CACHE_DIR: '{{.UV_CACHE_DIR | default (printf "%s/.dev/uv" .ROOT_DIR)}}'
   UV_PROJECT_ENVIRONMENT: '{{.UV_PROJECT_ENVIRONMENT | default (printf "%s/.dev/venv" .ROOT_DIR)}}'
   ANDROID_HOME: '{{.ANDROID_HOME | default (printf "%s/.dev/android-sdk" .ROOT_DIR)}}'
@@ -62,6 +63,28 @@ tasks:
     cmds:
       - uv run --locked python -m unittest discover -s tests
       - node --test tests/*.test.js
+
+  browser:setup:
+    desc: Prepare Playwright and Chromium under .dev
+    cmds:
+      - npm --prefix .dev/browser --cache "$PWD/.dev/npm" install --save-exact playwright@1.66.0
+      - .dev/browser/node_modules/.bin/playwright install chromium
+
+  test:browser:
+    desc: Check receipt deletion in Chromium using isolated sample data
+    deps: [build:ui]
+    preconditions:
+      - sh: test -x .dev/browser/node_modules/.bin/playwright
+        msg: Run task browser:setup first.
+    cmds:
+      - node tests/delete.mjs
+
+  test:ocr-browser:
+    desc: Edit and approve the uploaded sample on a disposable TEST_URL server
+    requires:
+      vars: [TEST_URL]
+    cmds:
+      - TEST_URL="{{.TEST_URL}}" node tests/browser.mjs
 
   run:
     desc: Build the UI and run the Debian server (pass flags after --)

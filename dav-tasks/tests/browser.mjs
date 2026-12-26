@@ -39,6 +39,11 @@ try {
     await listControl.click();
     const workOption = page.getByRole('dialog', { name: 'Task list', exact: true }).getByRole('button', { name: 'Work', exact: true });
     assert.equal(await dotColor(workOption.locator('.list-dot')), 'rgb(130, 108, 177)');
+    await page.mouse.click(2, 2);
+    await workOption.waitFor({ state: 'hidden' });
+    assert.equal(await page.getByLabel('Title', { exact: true }).inputValue(), 'Validate the round trip +Sync @desk');
+    await page.getByText('List: Personal', { exact: true }).waitFor();
+    await listControl.click();
     await workOption.click();
     await page.getByText('List: Work', { exact: true }).waitFor();
     assert.equal(await dotColor(listControl.locator('.list-dot')), 'rgb(130, 108, 177)');

@@ -64,6 +64,8 @@ def load_config(path):
     for value in (cfg['refresh_seconds'], cfg['weather']['refresh_seconds']):
         if not math.isfinite(value) or value < 1:
             raise ValueError('refresh_seconds must be finite and at least 1')
+    if not isinstance(cfg['appearance'].get('compact', False), bool):
+        raise ValueError('appearance.compact must be true or false')
     if not 0 <= cfg['appearance']['background_image_opacity'] <= 1:
         raise ValueError('appearance.background_image_opacity must be between 0 and 1')
     for key in ('graphics_max_mhz', 'memory_max_mhz'):

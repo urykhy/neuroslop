@@ -44,6 +44,9 @@ class DrivenEditor(editor.Editor):
         self.web.get_settings().set_enable_write_console_messages_to_stdout(True)
 
     def edit(self):
+        area = self.get_display().get_monitor_at_window(self.get_transient_for().get_window()).get_workarea()
+        width, height = self.get_default_size()
+        assert width <= area.width and height <= area.height
         timeout = GLib.timeout_add_seconds(20, self._timed_out)
         try:
             return super().edit()

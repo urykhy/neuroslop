@@ -78,6 +78,8 @@ def exercise(folder):
     pump_until(lambda: table.get_position() == (90, 110))
     assert [column.get_title() for column in table.tree.get_columns()] == [
         '★', 'Priority', 'Project', 'Tags', 'Task', 'Status', 'Updated', 'Comments']
+    assert 'A, B or C' in table.priority_column.get_widget().get_tooltip_text()
+    assert not table.star_column.get_widget().get_use_markup()
     task_column, task_cell = table.filter_cells[4]
     task_column.set_fixed_width(270)
     _next_column, next_cell = table.filter_cells[5]
@@ -327,15 +329,24 @@ def exercise(folder):
     selected_iter = reopened.model.get_iter(selected.get_path())
     reopened.star_column.cell_set_cell_data(reopened.model, selected_iter, False, False)
     area = Gdk.Rectangle()
-    area.width = area.height = 44
-    for flags in (Gtk.CellRendererState(0), Gtk.CellRendererState.SELECTED):
-        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 44, 44)
+    area.width = 44
+    area.height = reopened.tree.get_cell_area(selected.get_path(), reopened.star_column).height
+
+    def star_pixels(flags):
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, area.width, area.height)
         renderer.render(cairo.Context(surface), reopened.tree, area, area, flags)
-        pixels = Gdk.pixbuf_get_from_surface(surface, 0, 0, 44, 44).get_pixels()
-        assert bytes.fromhex('c98200ff') in pixels, flags
+        return Gdk.pixbuf_get_from_surface(surface, 0, 0, area.width, area.height).get_pixels()
+
+    yellow = bytes.fromhex('ffd700ff')
+    for flags in (Gtk.CellRendererState(0), Gtk.CellRendererState.SELECTED):
+        pixels = star_pixels(flags)
+        assert pixels.count(yellow) >= 30, (flags, area.height, pixels.count(yellow))
+        columns = {i % area.width for i, alpha in enumerate(pixels[3::4]) if alpha >= 128}
+        assert 14 <= len(columns) <= 18, (flags, len(columns))
     reopened._toggle_star(selected_iter)
     reopened.star_column.cell_set_cell_data(reopened.model, selected_iter, False, False)
-    assert renderer.get_property('attributes') is None
+    hollow = star_pixels(Gtk.CellRendererState.SELECTED)
+    assert any(hollow[3::4]) and yellow not in hollow
     window.destroy()
 
 

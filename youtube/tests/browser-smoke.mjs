@@ -246,7 +246,10 @@ try {
     assert.match(report, /Deno #1 · Process output: 10 ms/);
     assert.match(report, /HTTP #1 · headers 200 · 1200 ms/);
     assert.match(report, /Extraction: 1480 ms.*0 retries/);
-    await diagnostics.getByRole('combobox').selectOption({ index: 1 });
+    const previousAttempt = diagnostics.getByRole('button', { name: /#14 .*Cancelled/ });
+    await previousAttempt.click();
+    assert.equal(await previousAttempt.getAttribute('aria-pressed'), 'true');
+    await diagnostics.getByRole('button', { name: 'Copy report' }).waitFor();
     await diagnostics.getByText('47 ms', { exact: true }).waitFor();
     await diagnostics.getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Clear player scripts' }).click();

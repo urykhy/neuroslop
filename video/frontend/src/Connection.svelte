@@ -1,12 +1,12 @@
 <script>
+  import { onMount } from 'svelte';
   let { bridge, screen, server } = $props();
   let address = $state('');
   let invalid = $state(false);
   let busy = $state(false);
-  let field;
+  let field = $state();
 
   // Each navigation mounts a fresh page with the last committed origin.
-  import { onMount } from 'svelte';
   onMount(() => {
     address = server;
     bridge.onmessage = () => {

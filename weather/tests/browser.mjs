@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { preview as startPreview } from 'vite';
 import { afterMidnight, beforeMidnight, fixture } from './fixtures/forecast.js';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE ?? '../.dev/browser/node_modules/playwright');
 const browser = await chromium.launch();
-const base = process.env.DAYBREAK_URL ?? 'http://127.0.0.1:5173';
+let server;
 
 try {
+  if (!process.env.DAYBREAK_URL) server = await startPreview({ preview: { host: '127.0.0.1', port: 0 } });
+  const base = process.env.DAYBREAK_URL || server.resolvedUrls.local[0];
   const context = await browser.newContext({ viewport: { width: 390, height: 800 },
     isMobile: true, hasTouch: true, timezoneId: 'America/Los_Angeles', locale: 'en-US',
     geolocation: { latitude: -33.862, longitude: 151.207 }, permissions: ['geolocation'] });
@@ -429,4 +432,5 @@ try {
   console.log('Browser smoke test passed: forecasts, offline rollover, favorites, widget setup, and opening a widget’s location.');
 } finally {
   await browser.close();
+  await server?.close();
 }

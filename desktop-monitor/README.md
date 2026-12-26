@@ -40,6 +40,8 @@ automatically use the gradient if the file is absent.
 
 ## Configure
 
+On screens up to 600 pixels high, the dashboard uses narrower columns, a shorter date and the heading **Disk busy** instead of **Utilization**. Set `compact = true` or `compact = false` under `[appearance]` to override this. Low disk space is marked **LOW** next to the remaining capacity. Hover over a shortened mount path to see the full entry.
+
 `dashboard.toml` is the default. Copy it to
 `~/.config/flux-dashboard/dashboard.toml` (or `$XDG_CONFIG_HOME/flux-dashboard/`),
 or use `--config /path/to/dashboard.toml`. Relative image paths resolve alongside

@@ -11,6 +11,8 @@ import gi
 gi.require_version('WebKit2', '4.1')
 from gi.repository import Gio, GLib, Gtk, WebKit2
 
+from .editor_size import size_editor
+
 
 WEB_ROOT = Path(__file__).with_name('web').resolve()
 SCHEME = 'zim-excalidraw'
@@ -39,7 +41,7 @@ class Editor(Gtk.Dialog):
         title = 'New Excalidraw Drawing' if insert else 'Edit Excalidraw Drawing'
         super().__init__(title=title, transient_for=parent.get_toplevel(), modal=True,
                          destroy_with_parent=True)
-        self.set_default_size(1100, 750)
+        size_editor(self, 1100, 750)
         self.scene = scene
         self.on_save = on_save
         self.insert = insert

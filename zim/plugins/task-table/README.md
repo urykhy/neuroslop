@@ -26,7 +26,8 @@ choose **View → Task Table**.
   **Open Task Table** returns to the regular view with the Tags filter cleared,
   without reapplying a saved search.
 - Click a task's star cell or select a task and press **Space** to toggle its
-  star. Open **Starred Tasks** from the same menu to see your stars. Stars and
+  star. Starred tasks show a yellow star with a dark outline, even on a
+  highlighted row. Open **Starred Tasks** from the same menu to see your stars. Stars and
   saved searches are stored locally; they never modify the wiki pages.
 - Click a **Priority** cell to set **A**, **B**, **C**, or **No priority** (default).
   With the grid focused, press **A**, **B**, **C**, or **0** to clear. These edits

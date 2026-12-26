@@ -31,7 +31,7 @@
   let syncTimer, queue = Promise.resolve(), syncAgain = false;
   let measurementFocusTimer;
   let readingBaseline;
-  let editorBackdropPointer;
+  let backdropPointer;
   $effect(() => { document.documentElement.lang = language; document.title = t('Pressure Log'); });
 
   const ordered = $derived([...log.readings].sort((a, b) => b.timestamp - a.timestamp));
@@ -64,22 +64,28 @@
     if (chartPointIndex !== null && !event.target.closest?.('.chart-inspect')) chartPointIndex = null;
   }
 
-  function onEditorBackdrop(event) {
+  function onDialogBackdrop(event) {
+    const dialog = event.currentTarget;
     if (event.type === 'pointercancel') {
-      if (event.pointerId === editorBackdropPointer) editorBackdropPointer = undefined;
+      if (event.pointerId === backdropPointer) backdropPointer = undefined;
       return;
     }
-    const { left, right, top, bottom } = editor.getBoundingClientRect();
-    const outside = event.target === editor && (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom);
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    const outside = event.target === dialog && (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom);
     if (event.type === 'pointerdown') {
-      editorBackdropPointer = outside && event.button === 0 ? event.pointerId : undefined;
-    } else if (editorBackdropPointer === event.pointerId) {
-      editorBackdropPointer = undefined;
-      if (outside && !busy) editor.close();
+      backdropPointer = outside && event.button === 0 ? event.pointerId : undefined;
+    } else if (backdropPointer === event.pointerId) {
+      backdropPointer = undefined;
+      if (outside && !busy) dialog.close();
     }
   }
 
   function handleBack(event) {
+    if (importer?.open) {
+      event.preventDefault();
+      if (!busy) importer.close();
+      return;
+    }
     if (!editor?.open) return;
     event.preventDefault();
     if (busy) return;
@@ -366,7 +372,11 @@
         <p class="eyebrow">{t('Journal')}</p><h1>{t('History')}<span>.</span></h1><p class="muted">{t('Review details or edit a reading.')}</p>
         <div class="filter-bar">
           <label class="search"><Search size={16} /><input type="search" aria-label={t('Search readings')} placeholder={t('Search readings, tags, or notes…')} bind:value={query} oninput={() => limit = 50} /></label>
-          <label class="arm-filter"><span>{t('Arm')}</span><select aria-label={t('Filter by arm')} bind:value={armFilter} onchange={() => limit = 50}><option value="all">{t('All arms')}</option>{#each Object.entries(arms) as [key, name]}<option value={key}>{t(name)}</option>{/each}</select></label>
+          <div class="segments arm-choices" role="group" aria-label={t('Filter by arm')}>
+            {#each Object.entries({ all: 'All arms', ...arms }) as [key, name]}
+              <button aria-pressed={armFilter === key} onclick={() => { armFilter = key; limit = 50; }}>{t(name)}</button>
+            {/each}
+          </div>
         </div>
         {#if filtered.length}{@render rows(filtered.slice(0, limit))}{:else}<div class="empty">{t(ordered.length ? 'No readings match your filters.' : 'No readings yet.')}</div>{/if}
         {#if filtered.length > limit}<button class="secondary more" onclick={() => limit += 50}>{t('Show more')}</button>{/if}
@@ -428,8 +438,8 @@
   </nav>
 </div>
 
-<dialog bind:this={editor} aria-labelledby="reading-heading" onclose={() => { draft = null; editorBackdropPointer = undefined; cancelMeasurementAdvance(); }} oncancel={e => { if (busy) e.preventDefault(); }}
-  onpointerdown={onEditorBackdrop} onpointerup={onEditorBackdrop} onpointercancel={onEditorBackdrop}>
+<dialog bind:this={editor} aria-labelledby="reading-heading" onclose={() => { draft = null; backdropPointer = undefined; cancelMeasurementAdvance(); }} oncancel={e => { if (busy) e.preventDefault(); }}
+  onpointerdown={onDialogBackdrop} onpointerup={onDialogBackdrop} onpointercancel={onDialogBackdrop}>
   {#if draft}
     <form class="modal" onsubmit={saveReading}>
       <header class="modal-header"><h2 id="reading-heading">{t(draft.id ? 'Edit reading' : 'Add reading')}</h2><button class="icon" type="button" aria-label={t('Close reading')} disabled={busy} onclick={() => editor.close()}><X size={20} /></button></header>
@@ -460,7 +470,16 @@
   {/if}
 </dialog>
 
-<dialog class="import-dialog" bind:this={importer} aria-labelledby="import-heading" onclose={() => preview = null} oncancel={e => { if (busy) e.preventDefault(); }}>
+<style>
+  .filter-bar { flex-wrap: wrap; }
+  .filter-bar .search { flex: 1 1 220px; min-width: 0; }
+  .arm-choices { flex-wrap: wrap; max-width: 100%; }
+  .arm-choices button { min-height: 44px; flex: 1; white-space: normal; }
+  @media (max-width: 680px) { .arm-choices { width: 100%; } }
+</style>
+
+<dialog class="import-dialog" bind:this={importer} aria-labelledby="import-heading" onclose={() => { preview = null; backdropPointer = undefined; }} oncancel={e => { if (busy) e.preventDefault(); }}
+  onpointerdown={onDialogBackdrop} onpointerup={onDialogBackdrop} onpointercancel={onDialogBackdrop}>
   {#if preview}
     <div class="modal">
       <header class="modal-header"><h2 id="import-heading">{t('Review import')}</h2><button class="icon" aria-label={t('Close import')} disabled={busy} onclick={() => importer.close()}><X size={20} /></button></header>

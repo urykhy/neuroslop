@@ -142,6 +142,7 @@ const RU = {
   'Save and mark reviewed': 'Сохранить и проверить',
   'Retry OCR': 'Повторить OCR',
   'Delete receipt': 'Удалить чек',
+  'Cancel': 'Отмена',
   'Reconnect to make changes.': 'Изменения доступны после подключения.',
   'Server connection': 'Подключение к серверу',
   'Home server': 'Домашний сервер',

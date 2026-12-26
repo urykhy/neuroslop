@@ -64,8 +64,9 @@ def check_panel(wallpaper):
     heading, weather_grid = weather.get_children()
     assert heading.get_text() == 'Weather'
     assert isinstance(weather_grid, Gtk.Grid)
-    expected_rows = [('Now', '6°C (4°C)'), ('Rain/snow', '0.1 mm'),
-                     ('Today', '2…8°C (0…6°C)'), ('Rain/snow', '0.2 mm')]
+    precipitation = 'Precip' if geo.height <= 600 else 'Rain/snow'
+    expected_rows = [('Now', '6°C (4°C)'), (precipitation, '0.1 mm'),
+                     ('Today', '2…8°C (0…6°C)'), (precipitation, '0.2 mm')]
     assert weather_grid.get_child_at(1, len(expected_rows)) is None
     origins = []
     for row, expected in enumerate(expected_rows):
@@ -117,11 +118,16 @@ def check_panel(wallpaper):
     assert list(panel.widgets).index('NVIDIA') + 1 == list(panel.widgets).index('CPU')
     storage = panel.widgets['Free space'].get_children()
     assert storage[0].get_text() == 'Space used'
+    warning = next(row for row in storage if isinstance(row, Gtk.Box) and 'LOW' in row.get_tooltip_text())
+    mount, reading = warning.get_children()
+    assert mount.get_text() == '/u01:' and reading.get_text() == 'LOW 7.3 GiB'
+    assert not reading.get_layout().is_ellipsized()
+    assert reading.get_allocated_width() >= reading.get_layout().get_pixel_size()[0]
     bars = [widget for widget in storage if isinstance(widget, Gtk.ProgressBar)]
     assert [round(bar.get_fraction(), 2) for bar in bars] == [0.34, 0.97, 0.58]
     assert bars[1].get_style_context().has_class('critical')
     utilization = panel.widgets['Disk utilization'].get_children()
-    assert [w.get_text() for w in utilization if isinstance(w, Gtk.Label)] == ['Utilization']
+    assert [w.get_text() for w in utilization if isinstance(w, Gtk.Label)] == ['Disk busy' if geo.height <= 600 else 'Utilization']
     assert not utilization[0].get_layout().is_ellipsized()
     busy_bars = [row.get_children()[0] for row in utilization[1:]]
     assert [round(w.get_fraction(), 2) for w in busy_bars] == [0.11, 0.78, 0.04]

@@ -23,7 +23,7 @@ keytool -genkeypair -keystore .dev/android-user/debug.keystore -storepass androi
   -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
 ```
 
-The build uses [Go Task](https://taskfile.dev/), a JDK (17 or later), Node.js (20.19+ or 22.12+), Android SDK platform 35, build tools 35.0.0, and FFmpeg with the `librsvg` decoder to render the bundled widget artwork. In this workspace it uses the tools under `.dev/`. Elsewhere, install `task`, run `npm ci`, and set `ANDROID_HOME` to your SDK directory. Keep Android System WebView up to date.
+The build uses [Go Task](https://taskfile.dev/), a JDK (17 or later), Node.js (20.19+ or 22.12+), Android SDK platform 35, build tools 35.0.0, and FFmpeg with the `librsvg` decoder to render the bundled widget artwork. In this workspace it uses the tools under `.dev/`. Elsewhere, install `task`, run `task setup`, and set `ANDROID_HOME` to your SDK directory. Keep Android System WebView up to date.
 
 ```sh
 .dev/task android  # Build and verify only
@@ -43,10 +43,11 @@ Both styles put the date, clock, and next alarm on the left and weather on the r
 ## Development and tests
 
 ```sh
-.dev/task test
-.dev/task dev
-# With the dev server running, in another terminal:
-PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/browsers" node tests/browser.mjs
+task setup
+task test
+task browser:setup  # once
+task test:browser   # builds and starts its own temporary preview
+task dev            # interactive development
 ```
 
 Use `.dev/task build` to build just the frontend. The browser smoke test uses mocked weather responses and simulates offline mode; it is not an Android device test. `PLAYWRIGHT_MODULE` and `DAYBREAK_URL` can override its local defaults.

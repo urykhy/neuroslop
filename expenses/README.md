@@ -19,19 +19,6 @@ Use the Go Task binary in the project directory (`./task`) or `task` from `PATH`
 ./task install:android          # install or update the built APK via adb
 ```
 
-The commands below are the equivalents without Task.
-
-```sh
-mkdir -p .dev/frontend
-cp package.json package-lock.json .dev/frontend/
-npm --prefix .dev/frontend --cache "$PWD/.dev/npm" ci
-ln -s .dev/frontend/node_modules node_modules       # first setup only
-npm run build
-export UV_CACHE_DIR="$PWD/.dev/uv" UV_PROJECT_ENVIRONMENT="$PWD/.dev/venv"
-uv sync --locked
-uv run --locked python ledger.py
-```
-
 Open `http://127.0.0.1:8080`. To connect a phone, start the server with `--host <Debian LAN IP>`, or bind to `0.0.0.0` and restrict port 8080 to your LAN with the host firewall. Enter the absolute base URL in Android settings. The default database and originals are in `data/`; pass `--data /path/to/ledger` to relocate them. Stop the server before copying the whole data directory for a manual backup.
 
 ## Build Android
@@ -47,9 +34,8 @@ export GRADLE_USER_HOME="$PWD/.dev/gradle"
 SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses    # review and accept interactively
 "$SDKMANAGER" --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
-npm run build
-.dev/gradle-8.11.1/bin/gradle -p android assembleDebug    # or use Gradle 8.11.1 from PATH
-"$ANDROID_HOME/platform-tools/adb" install -r android/app/build/outputs/apk/debug/app-debug.apk
+task build:android
+task install:android
 ```
 
 If Gradle is not on `PATH`, download `gradle-8.11.1-bin.zip` from the [official distributions](https://services.gradle.org/distributions/) into `.dev/`, verify it against the published SHA-256, and extract it there. The SDK tools ZIP only provides the installer; it does not supply the platform or build-tools.
@@ -71,10 +57,11 @@ Enable USB debugging before installing. If more than one device or emulator is c
 ## Tests
 
 ```sh
-uv run --locked python -m unittest discover -s tests
-node --test tests/model.test.js
+task test
+task browser:setup  # once
+task test:browser   # mocked receipt data; no running server required
 ```
 
 Manual smoke test: go offline, take a photo, and check the queue. Reconnect and verify only one receipt appears. Review it online, enter the correct total and items, then disconnect again and verify the receipt appears in offline search and charts. The supplied Перекрёсток example has 14 items and a total of 2,831.84 ₽; the 30 ₽ discount is already reflected in the line totals.
 
-`tests/browser.mjs` is an optional browser smoke test. Use a disposable data directory and upload the sample first: the test edits and approves that receipt. Install Playwright into `.dev/browser/`, set `PLAYWRIGHT_BROWSERS_PATH` to `.dev/browsers/`, and point `TEST_URL` at that disposable server. It writes desktop and phone-width screenshots into `.dev/`.
+For the optional OCR smoke test, start a disposable server with `task run -- --data /path/to/empty-directory --port 18765` and upload the sample first. Run `TEST_URL=http://127.0.0.1:18765 task test:ocr-browser`. **This edits and approves the receipt.** It writes desktop and phone-width screenshots into `.dev/`.

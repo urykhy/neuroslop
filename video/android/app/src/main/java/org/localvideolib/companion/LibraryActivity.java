@@ -7,8 +7,6 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.TextUtils;
-import android.text.InputType;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
@@ -17,16 +15,14 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -52,11 +48,11 @@ public final class LibraryActivity extends ComponentActivity {
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getResultCode() == RESULT_OK) queueVideo(result.getData());
             });
-    private int pad;
+    private static final String LOCAL = "https://appassets.androidplatform.net";
+    private WebView connection;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        pad = Math.round(12 * getResources().getDisplayMetrics().density);
         if (Build.VERSION.SDK_INT >= 30 && Build.VERSION.SDK_INT < 35) getWindow().setDecorFitsSystemWindows(false);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { back(); }
@@ -78,6 +74,7 @@ public final class LibraryActivity extends ComponentActivity {
             return insets;
         });
         setContentView(root);
+        createConnectionView();
         PlaybackUpdates.add(saves);
         origin = RecentServer.get(this);
         if (state != null && Objects.equals(origin, state.getString(EXTRA_ORIGIN))) {
@@ -121,6 +118,8 @@ public final class LibraryActivity extends ComponentActivity {
     @Override protected void onDestroy() {
         PlaybackUpdates.remove(saves);
         clearPage();
+        root.removeView(connection);
+        connection.destroy();
         super.onDestroy();
     }
 
@@ -172,55 +171,70 @@ public final class LibraryActivity extends ComponentActivity {
         WebView previous = web;
         web = null;
         catalogReady = false;
-        root.removeAllViews();
         if (previous != null) {
+            root.removeView(previous);
             previous.stopLoading();
             previous.destroy();
         }
     }
 
+    // The catalog must never receive the bridge that changes the trusted server.
+    private void createConnectionView() {
+        connection = new WebView(this);
+        root.addView(connection);
+        var assets = new WebViewAssetLoader.Builder().addPathHandler("/assets/",
+                new WebViewAssetLoader.AssetsPathHandler(this)).build();
+        var settings = connection.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        connection.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse asset = assets.shouldInterceptRequest(request.getUrl());
+                return asset != null ? asset : new WebResourceResponse("text/plain", "UTF-8", null);
+            }
+
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return true;
+            }
+        });
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        settings.setJavaScriptEnabled(true);
+        WebViewCompat.addWebMessageListener(connection, "LibraryConnection", Collections.singleton(LOCAL),
+                (view, request, source, mainFrame, reply) -> {
+                    if (!mainFrame || !PlaybackLink.allowsNavigation(LOCAL, source.toString())
+                            || request.getType() != WebMessageCompat.TYPE_STRING) return;
+                    String command = request.getData();
+                    if (command == null) return;
+                    if ("edit".equals(command) && !editing) {
+                        showSetup();
+                    } else if (origin != null && (editing ? "cancel" : "retry").equals(command)) {
+                        showLibrary();
+                    } else if (editing && command.startsWith("connect:")) {
+                        String next;
+                        try {
+                            next = PlaybackLink.serverOrigin(command.substring("connect:".length()));
+                        } catch (IllegalArgumentException ex) {
+                            reply.postMessage("invalid");
+                            return;
+                        }
+                        RecentServer.remember(this, next);
+                        useServer(next);
+                    }
+                });
+    }
+
+    private void showConnection(String screen) {
+        int height = "bar".equals(screen) ? Math.round(53 * getResources().getDisplayMetrics().density) : -1;
+        connection.setLayoutParams(new LinearLayout.LayoutParams(-1, height));
+        connection.loadUrl(Uri.parse(LOCAL + "/assets/connection.html").buildUpon()
+                .appendQueryParameter("screen", screen).appendQueryParameter("server", origin == null ? "" : origin)
+                .build().toString());
+    }
+
     private void showSetup() {
         clearPage();
         editing = true;
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(pad, pad, pad, pad);
-        root.addView(form);
-        TextView heading = new TextView(this);
-        heading.setText(R.string.library_name);
-        heading.setTextSize(24);
-        form.addView(heading);
-        TextView help = new TextView(this);
-        help.setText(R.string.server_help);
-        form.addView(help);
-        EditText address = new EditText(this);
-        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setSingleLine(true);
-        address.setHint(R.string.server_example);
-        address.setText(origin);
-        form.addView(address);
-        Button connect = new Button(this);
-        connect.setText(R.string.connect);
-        form.addView(connect);
-        connect.setOnClickListener(view -> {
-            String next;
-            try {
-                next = PlaybackLink.serverOrigin(address.getText().toString());
-            } catch (IllegalArgumentException ex) {
-                address.setError(getString(R.string.bad_server));
-                return;
-            }
-            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(address.getWindowToken(), 0);
-            origin = next;
-            RecentServer.remember(this, next);
-            showLibrary();
-        });
-        if (origin != null) {
-            Button cancel = new Button(this);
-            cancel.setText(android.R.string.cancel);
-            cancel.setOnClickListener(view -> showLibrary());
-            form.addView(cancel);
-        }
+        showConnection("setup");
     }
 
     private void showLibrary() {
@@ -228,46 +242,20 @@ public final class LibraryActivity extends ComponentActivity {
         editing = false;
         String server = origin;
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setPadding(pad, 0, pad, 0);
-        bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        TextView host = new TextView(this);
-        host.setText(server);
-        host.setSingleLine(true);
-        host.setEllipsize(TextUtils.TruncateAt.END);
-        bar.addView(host, new LinearLayout.LayoutParams(0, -2, 1));
-        Button change = new Button(this);
-        change.setText(R.string.server);
-        change.setOnClickListener(view -> showSetup());
-        bar.addView(change);
-        root.addView(bar);
-
-        LinearLayout errorPane = new LinearLayout(this);
-        errorPane.setPadding(pad, pad, pad, pad);
-        errorPane.setOrientation(LinearLayout.VERTICAL);
-        errorPane.setVisibility(View.GONE);
-        TextView message = new TextView(this);
-        errorPane.addView(message);
-        Button retry = new Button(this);
-        retry.setText(R.string.retry_library);
-        retry.setOnClickListener(view -> showLibrary());
-        errorPane.addView(retry);
-        root.addView(errorPane);
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(connection.getWindowToken(), 0);
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            showConnection("error");
+            return;
+        }
+        showConnection("bar");
 
         WebView page = new WebView(this);
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(page, "LocalVideoLibrary", Collections.singleton(server),
+        WebViewCompat.addWebMessageListener(page, "LocalVideoLibrary", Collections.singleton(server),
                     (view, request, source, mainFrame, reply) -> {
                         if (mainFrame && PlaybackLink.allowsNavigation(server, source.toString())) {
                             openVideo(view, request, server);
                         }
                     });
-        } else {
-            page.destroy();
-            message.setText(R.string.update_webview);
-            errorPane.setVisibility(View.VISIBLE);
-            return;
-        }
         web = page;
         var settings = page.getSettings();
         settings.setJavaScriptEnabled(true); // Required for the configured library frontend.
@@ -295,8 +283,7 @@ public final class LibraryActivity extends ComponentActivity {
             private void failed(WebView view) {
                 if (view != web) return;
                 view.setVisibility(View.GONE);
-                message.setText(getString(R.string.open_library_error, server));
-                errorPane.setVisibility(View.VISIBLE);
+                showConnection("error");
             }
         });
         root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));

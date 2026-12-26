@@ -449,7 +449,8 @@ class LinuxStats:
                 free, used, warning = capacity(path, limits.get("gib", config["warn_below_gib"]),
                                                limits.get("percent", config["warn_below_percent"]))
                 amount = f"{free:.1f}" if free < 10 else f"{free:.0f}"
-                space.append(Meter(f"{path}: {amount} GiB free" + (" · LOW" if warning else ""), used, warning))
+                reading = f"LOW {amount} GiB" if warning else f"{amount} GiB free"
+                space.append(Meter(f"{path}: {reading}", used, warning))
             except OSError:
                 space.append(f"{path}: unavailable")
         return space

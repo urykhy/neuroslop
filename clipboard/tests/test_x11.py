@@ -250,6 +250,22 @@ class X11Tests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_mixed_history_keeps_latest_marker_and_preview_columns(self):
+        app = runpy.run_path(APP)
+        thumbnails = deque()
+        png = app['Item'](make_png(24, 16), (24, 16))
+        newest = app['history_row'](png, True, thumbnails)
+        older = app['history_row'](app['Item'](b'first\nsecond'), False, thumbnails)
+        self.assertEqual(newest.get_accessible().get_name(), 'Latest: PNG · 24 × 16')
+        self.assertEqual(older.get_accessible().get_name(), 'first second')
+        marker, label, image = newest.get_child().get_children()
+        self.assertEqual(marker.get_opacity(), 1)
+        self.assertEqual(label.get_text(), 'PNG · 24 × 16')
+        self.assertEqual(list(thumbnails), [(image, png.data)])
+        marker, label = older.get_child().get_children()
+        self.assertEqual(marker.get_opacity(), 0)
+        self.assertEqual(label.get_text(), 'first second')
+
     def test_expanding_text_replaces_only_the_newest_item(self):
         app = runpy.run_path(APP)
         sync = app['SelectionSync'].__new__(app['SelectionSync'])

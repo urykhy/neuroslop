@@ -6,6 +6,8 @@ refresh_seconds = 5
 temperature_sensor = "nct6793/temp7"
 
 [appearance]
+# More columns at the same font size. Automatic on displays up to 600px high.
+# compact = true
 # Leave empty for the built-in gradient, or provide a path to custom artwork.
 background_image = ""
 # Strength of the gradient or artwork, from 0 (off) to 1 (unchanged).

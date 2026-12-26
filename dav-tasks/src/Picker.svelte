@@ -7,6 +7,19 @@
   const id = $props.id();
   let { label, heading = label, value, options = [], placeholder = 'Choose a list', displayValue, color, disabled = false, compact = false, today, onchange } = $props();
   let dialog = $state(), open = $state(false), monthCursor = $state('');
+  let backdropPointer;
+
+  function backdrop(event) {
+    const box = dialog.getBoundingClientRect();
+    const outside = event.target === dialog && (event.clientX < box.left || event.clientX >= box.right ||
+      event.clientY < box.top || event.clientY >= box.bottom);
+    if (event.type === 'pointerdown') {
+      backdropPointer = outside && event.button === 0 ? event.pointerId : undefined;
+    } else if (event.pointerId === backdropPointer) {
+      backdropPointer = undefined;
+      if (event.type === 'pointerup' && outside) dialog.close();
+    }
+  }
   const selectedOption = $derived(options.find(o => o.value === value));
   const captionColor = $derived(color ?? selectedOption?.color);
   const caption = $derived(displayValue ?? (today ? (value ? formatDay(value) : 'No due date') : (selectedOption?.label ?? placeholder)));
@@ -32,7 +45,8 @@
   {#if !disabled}{#if today}<CalendarDays size={15} />{:else}<ChevronDown size={14} />{/if}{/if}
 </button>
 
-<dialog class="picker-dialog" bind:this={dialog} aria-labelledby={`${id}-title`} onclose={() => open = false}>
+<dialog class="picker-dialog" bind:this={dialog} aria-labelledby={`${id}-title`} onclose={() => { open = false; backdropPointer = undefined; }}
+  onpointerdown={backdrop} onpointerup={backdrop} onpointercancel={backdrop}>
   {#if open}
     <div class="editor">
       <div class="editor-header">

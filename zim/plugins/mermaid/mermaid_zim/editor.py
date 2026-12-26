@@ -5,6 +5,7 @@ from pathlib import Path
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 from .diagram_source import SourceView
+from .editor_size import size_editor
 from .renderer import Renderer, bundle_id
 from .storage import RenderCache, is_preview
 
@@ -16,7 +17,7 @@ class Editor(Gtk.Dialog):
     def __init__(self, parent, source, preview, on_save, *, insert=False):
         super().__init__(title='New Mermaid Diagram' if insert else 'Edit Mermaid Diagram',
                          transient_for=parent.get_toplevel(), modal=True, destroy_with_parent=True)
-        self.set_default_size(900, 600)
+        width = size_editor(self, 900, 600)
         self.original = source
         self.on_save = on_save
         self.insert = insert
@@ -54,7 +55,7 @@ class Editor(Gtk.Dialog):
         panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True)
         panes.pack1(source_pane, True, True)
         panes.pack2(box, True, True)
-        panes.set_position(410)
+        panes.set_position(min(410, width // 2))
         self.get_content_area().pack_start(panes, True, True, 0)
 
         footer = Gtk.Box(spacing=8, margin=8)

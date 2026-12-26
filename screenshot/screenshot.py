@@ -70,13 +70,13 @@ GLYPHS = {
 }
 
 EDITOR_CSS = b"""
-@define-color tool_selected_bg #e6e1ff;
-@define-color tool_selected_border #cbc1fa;
-window.screenshot-editor { background-color: #f7f7fb; }
+@define-color screenshot_selected mix(@theme_base_color, @theme_selected_bg_color, 0.24);
+window.screenshot-editor { background-color: @theme_bg_color; color: @theme_fg_color; }
 .screenshot-editor toolbar.drawing-tools, .screenshot-editor .drawing-properties,
 .ocr-results .ocr-card {
-    background: #fff;
-    border: 1px solid #e1e0ec;
+    background: @theme_base_color;
+    color: @theme_text_color;
+    border: 1px solid alpha(@theme_fg_color, 0.18);
     border-radius: 12px;
     padding: 4px 6px;
     box-shadow: 0 2px 6px alpha(#252044, 0.10);
@@ -89,15 +89,15 @@ window.screenshot-editor { background-color: #f7f7fb; }
     padding: 3px;
 }
 .screenshot-editor toolbar.drawing-tools button:hover, .ocr-results button.ocr-action:hover {
-    background: #f2f0fc;
+    background: alpha(@theme_selected_bg_color, 0.12);
 }
 .screenshot-editor toolbar.drawing-tools button:checked {
-    background: @tool_selected_bg;
-    border-color: @tool_selected_border;
+    background: @screenshot_selected;
+    border-color: @theme_selected_bg_color;
 }
-.screenshot-editor toolbar.drawing-tools button:focus { border-color: #8071cf; }
+.screenshot-editor toolbar.drawing-tools button:focus { border-color: @theme_fg_color; }
 .screenshot-editor toolbar.drawing-tools button:disabled image { opacity: 0.42; }
-.screenshot-editor .drawing-properties label, .screenshot-editor label.drawing-status { color: #565366; }
+.screenshot-editor label.drawing-status { color: alpha(@theme_fg_color, 0.85); }
 .screenshot-editor .drawing-board, .screenshot-editor .drawing-board viewport { background: transparent; }
 .ocr-results {
     -GtkDialog-action-area-border: 0;
@@ -108,17 +108,14 @@ window.screenshot-editor { background-color: #f7f7fb; }
     -GtkButtonBox-child-internal-pad-x: 0;
 }
 .ocr-results .ocr-card { padding: 8px; }
-.ocr-results textview, .ocr-results textview text { background-color: #fff; color: #30284b; }
-.ocr-results .ocr-card label { color: #565366; }
-.ocr-results button.ocr-action { background-color: #fff; border-color: #e1e0ec; }
-.ocr-results button.ocr-action:active { background: @tool_selected_bg; }
+.ocr-results button.ocr-action { background-color: @theme_base_color; border-color: alpha(@theme_fg_color, 0.18); }
+.ocr-results button.ocr-action:active { background: @screenshot_selected; }
 .ocr-results button.ocr-action.ocr-copy {
-    background: @tool_selected_bg;
-    border-color: @tool_selected_border;
+    background: @screenshot_selected;
+    border-color: @theme_selected_bg_color;
 }
-.ocr-results button.ocr-action.ocr-copy:hover { background: #ded6fc; }
-.ocr-results button.ocr-action.ocr-copy:active { background: #d3c8f7; }
-.ocr-results button.ocr-action:focus { border-color: #8071cf; }
+.ocr-results button.ocr-action.ocr-copy:hover { background: mix(@theme_base_color, @theme_selected_bg_color, 0.35); }
+.ocr-results button.ocr-action:focus { border-color: @theme_fg_color; }
 """
 editor_css = None
 
@@ -135,9 +132,8 @@ def style_editor(window):
 
 def draw_board(area, cr):
     width, height = area.get_allocated_width(), area.get_allocated_height()
-    cr.set_source_rgb(0.969, 0.969, 0.984)
-    cr.paint()
-    cr.set_source_rgb(0.85, 0.84, 0.89)
+    ink = area.get_style_context().get_color(area.get_state_flags())
+    cr.set_source_rgba(ink.red, ink.green, ink.blue, 0.16)
     for y in range(10, height, 20):
         for x in range(10, width, 20):
             cr.new_sub_path()
@@ -146,11 +142,15 @@ def draw_board(area, cr):
 
 
 def toolbar_icon(name):
-    # Render at 2× and attach a device scale for crisp HiDPI output.
-    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 60, 60)
-    surface.set_device_scale(2, 2)
-    cr = cairo.Context(surface)
-    cr.set_source_rgb(0.22, 0.19, 0.34)
+    icon = Gtk.Image()
+    icon.set_size_request(30, 30)
+    icon.connect("draw", draw_icon, name)
+    return icon
+
+
+def draw_icon(icon, cr, name):
+    cr.translate((icon.get_allocated_width() - 30) / 2, (icon.get_allocated_height() - 30) / 2)
+    Gdk.cairo_set_source_rgba(cr, icon.get_style_context().get_color(icon.get_state_flags()))
     cr.set_line_width(1.7)
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
     cr.set_line_join(cairo.LINE_JOIN_ROUND)
@@ -159,7 +159,7 @@ def toolbar_icon(name):
         for x, y in path[1:]:
             cr.line_to(x, y)
     cr.stroke()
-    return Gtk.Image.new_from_surface(surface)
+    return True
 
 
 def icon_action(dialog, icon, label, response):
@@ -648,6 +648,7 @@ class Editor(Gtk.Window):
         self.uploading = False
         self.ocr_running = False
         self.closed = False
+        self.connect("delete-event", self.on_delete)
         self.connect("destroy", self.on_destroy)
         self.connect("key-press-event", self.key)
         self.connect("focus-out-event", self.on_focus_out)
@@ -829,22 +830,33 @@ class Editor(Gtk.Window):
         self.doc.change(bounds, marks[:index] + (updated,) + marks[index + 1:])
         self.refresh()
 
+    def confirm_edits(self):
+        self.finish_text()
+        if self.doc.state == self.saved_state:
+            return True
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                   text="Save changes to this screenshot?")
+        dialog.format_secondary_text("Unsaved edits will be lost if you discard them.")
+        discard = dialog.add_button("Discard", Gtk.ResponseType.REJECT)
+        discard.get_style_context().add_class("destructive-action")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Save…", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.ACCEPT:
+            return self.save()
+        return response == Gtk.ResponseType.REJECT
+
+    def on_delete(self, *_):
+        return not self.confirm_edits()
+
     def new_capture(self, *_):
         if self.uploading:
             self.error("Upload in progress", "Wait for the upload to finish before starting a new capture.")
             return
-        self.finish_text()
-        if self.doc.state != self.saved_state:
-            dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
-                                       text="Replace the current screenshot?")
-            dialog.format_secondary_text("Save any edits you want to keep before taking a new screenshot.")
-            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-            dialog.add_button("New capture", Gtk.ResponseType.OK)
-            dialog.set_default_response(Gtk.ResponseType.CANCEL)
-            confirmed = dialog.run() == Gtk.ResponseType.OK
-            dialog.destroy()
-            if not confirmed:
-                return
+        if not self.confirm_edits():
+            return
         self.cancel_stroke()
         self.hide()
         self.get_display().flush()
@@ -1334,13 +1346,15 @@ class Editor(Gtk.Window):
         path = dialog.get_filename() if dialog.run() == Gtk.ResponseType.ACCEPT else None
         dialog.destroy()
         if not path:
-            return
+            return False
         try:
             save_image(self.doc, path)
             self.saved_state = self.doc.state
             self.status.set_text(f"Saved {Path(path).name}")
+            return True
         except (OSError, ValueError, cairo.Error, GLib.Error) as exc:
             self.error("Could not save screenshot", exc)
+            return False
 
     def copy_image(self, *_):
         self.finish_text()

@@ -3,12 +3,12 @@
 A small keyboard-layout indicator for **Debian 13, Fluxbox, and Xorg**. It shows a US or Russian flag for the active XKB layout, with the layout name in a tooltip.
 
 - **Left-click** to switch between `us` and `ru`.
-- **Right-click** for **About** and **Exit**.
+- **Right-click** to see the current layout, **About** and **Exit**.
 - A window inherits the active layout when first focused. After that it remembers its own layout until it closes. Existing XKB shortcuts still work and update the flag.
 
 ## Install and run
 
-`layout_tray.py` is a standalone script with both flags embedded. No Python package installation is needed; you can copy just the script wherever you want to run it.
+`layout_tray.py` is a standalone script with both flags embedded. No Python package installation is needed; you can copy just the script wherever you want to run it. The old `layout-tray.py` path remains a symlink for existing startup commands.
 
 ```sh
 sudo apt install python3-gi gir1.2-gtk-3.0 libx11-6 librsvg2-common x11-xkb-utils

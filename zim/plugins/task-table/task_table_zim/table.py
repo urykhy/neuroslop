@@ -13,11 +13,11 @@ from .model import PRIORITIES, Task, caseless, project_and_tags
 
 TITLE, STATUS, PROJECT, TAGS, UPDATED, COMMENTS, SOURCE, ORDINAL, DATE, FULL_COMMENTS, STAR, STAR_KEY, ELIGIBLE = range(13)
 PRIORITY = 13
-PRIORITY_COLORS = {'A': '#d33434', 'B': '#cc7900', 'C': '#3882cf'}
+LIGHT_COLORS = {'A': '#b52525', 'B': '#905400', 'C': '#2468a1'}
+DARK_COLORS = {'A': '#ff9898', 'B': '#ffc074', 'C': '#91caff'}
 TEXT_FILTERS = ('search', 'tags', 'updated')
 CHOICE_FILTERS = ('projects', 'statuses')
 STARRED_SEARCH = 'Starred Tasks'
-STAR_GOLD = '#c98200'
 SEARCH_DELAY_MS = 150
 
 
@@ -29,6 +29,33 @@ class SearchRow:
     displayed_tags: str
     date: str
     star_key: str
+
+
+class StarRenderer(Gtk.CellRendererText):
+    # Keep the text binding for accessibility and sorting. GTK replaces text
+    # colors on selection, so paint the filled star independently of the theme.
+    def do_render(self, cr, widget, background_area, cell_area, flags):
+        if self.props.text != '★':
+            return Gtk.CellRendererText.do_render(self, cr, widget, background_area, cell_area, flags)
+
+        size = 0.75 * min(24, cell_area.width - 2, cell_area.height - 2)
+        if size <= 0:
+            return
+        cr.save()
+        cr.translate(cell_area.x + (cell_area.width - size) / 2,
+                     cell_area.y + (cell_area.height - size) / 2)
+        cr.scale(size / 24, size / 24)
+        cr.move_to(12, 1)
+        for point in ((15.3, 8), (23, 9), (17.4, 14.4), (18.8, 22), (12, 18.3),
+                      (5.2, 22), (6.6, 14.4), (1, 9), (8.7, 8)):
+            cr.line_to(*point)
+        cr.close_path()
+        cr.set_source_rgb(1, 0.84, 0)
+        cr.fill_preserve()
+        cr.set_source_rgb(0.38, 0.25, 0)
+        cr.set_line_width(1.3)
+        cr.stroke()
+        cr.restore()
 
 
 class TaskTable(Gtk.Window):
@@ -113,21 +140,25 @@ class TaskTable(Gtk.Window):
         self.model = Gtk.TreeStore(str, str, str, str, str, str, str, int, GObject.TYPE_INT64, str, str, str, bool, str)
         self.model.set_sort_func(PRIORITY, self._compare_priority)
         self.tree = Gtk.TreeView(model=self.model, enable_search=False)
+        self.tree.connect('style-updated', self._update_colors)
+        self._update_colors(self.tree)
         self.tree.set_grid_lines(Gtk.TreeViewGridLines.BOTH)
         for heading, key, width in (
             ('★', STAR, 44), ('Priority', PRIORITY, 100), ('Project', PROJECT, 116), ('Tags', TAGS, 156),
             ('Task', TITLE, 300), ('Status', STATUS, 116), ('Updated', UPDATED, 136),
             ('Comments', COMMENTS, 270),
         ):
-            renderer = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END, single_paragraph_mode=True)
+            renderer = StarRenderer(xalign=0.5, scale=1.3) if key == STAR else Gtk.CellRendererText(
+                ellipsize=Pango.EllipsizeMode.END, single_paragraph_mode=True)
             column = Gtk.TreeViewColumn(heading, renderer, text=key)
-            if key == STAR:
-                renderer.set_properties(xalign=0.5, scale=1.3, weight=Pango.Weight.BOLD)
-                column.set_cell_data_func(renderer, self._style_star)
-            elif key == PRIORITY:
+            if key == PRIORITY:
                 self.priority_column = column
                 renderer.set_properties(xalign=0.5, weight=Pango.Weight.BOLD)
                 column.set_cell_data_func(renderer, self._style_priority)
+                tip = Gtk.Label(label=heading)
+                tip.set_tooltip_text('Click a priority cell or press A, B or C on a selected task. Press 0 to clear.')
+                column.set_widget(tip)
+                tip.show()
             column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
             column.set_fixed_width(state.get('widths', {}).get(str(key), width))
             column.set_min_width(36 if key == STAR else 90)
@@ -138,8 +169,7 @@ class TaskTable(Gtk.Window):
             if key == STAR:
                 self.star_column = column
                 column.set_alignment(0.5)
-                tip = Gtk.Label(label=f'<span foreground="{STAR_GOLD}" weight="bold">★</span>',
-                                use_markup=True, xalign=0.5, hexpand=True)
+                tip = Gtk.Label(label='★', xalign=0.5, hexpand=True)
                 tip.get_accessible().set_name('Starred')
                 tip.set_tooltip_text('Click a star cell or press Space on a selected task to toggle its star.')
                 column.set_widget(tip)
@@ -600,13 +630,10 @@ class TaskTable(Gtk.Window):
                 item = parent
         self._update_summary()
 
-    @staticmethod
-    def _style_star(_column, renderer, model, item, _data):
-        if model[item][STAR] == '★':
-            # GTK ignores the renderer foreground on selected rows, but honors Pango markup.
-            renderer.set_property('markup', f'<span foreground="{STAR_GOLD}">★</span>')
-        else:
-            renderer.set_property('attributes', None)
+    def _update_colors(self, tree):
+        ink = tree.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        light_text = .2126 * ink.red + .7152 * ink.green + .0722 * ink.blue > .55
+        self.value_colors = DARK_COLORS if light_text else LIGHT_COLORS
 
     @staticmethod
     def _compare_priority(model, first, second, _data):
@@ -617,12 +644,11 @@ class TaskTable(Gtk.Window):
         direction = -1 if model.get_sort_column_id()[1] == Gtk.SortType.DESCENDING else 1
         return direction * (bool(b) - bool(a))
 
-    @staticmethod
-    def _style_priority(_column, renderer, model, item, _data):
-        value = model[item][PRIORITY]
-        # GTK overrides foreground with the theme's text color on selected rows.
-        if value:
-            renderer.set_property('foreground', PRIORITY_COLORS[value])
+    def _style_priority(self, _column, renderer, model, item, _data):
+        # Unlike Pango markup, renderer foreground yields to GTK's selected-row color.
+        color = self.value_colors.get(model[item][PRIORITY])
+        if color:
+            renderer.set_property('foreground', color)
         else:
             renderer.set_property('foreground-set', False)
 

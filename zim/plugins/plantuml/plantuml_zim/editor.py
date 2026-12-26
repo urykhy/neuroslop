@@ -5,6 +5,7 @@ from pathlib import Path
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 from .diagram_source import SourceView
+from .editor_size import size_editor
 from .renderer import RenderJob, input_bytes, png_image, renderer_id
 from .storage import PreviewCache
 
@@ -13,7 +14,7 @@ class Editor(Gtk.Dialog):
     def __init__(self, parent, source, preview, on_save, *, insert=False):
         super().__init__(title='New PlantUML Diagram' if insert else 'Edit PlantUML Diagram',
                          transient_for=parent.get_toplevel(), modal=True, destroy_with_parent=True)
-        self.set_default_size(900, 600)
+        width = size_editor(self, 900, 600)
         self.original = source
         self.insert = insert
         self.on_save = on_save
@@ -39,7 +40,7 @@ class Editor(Gtk.Dialog):
         panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, wide_handle=True)
         panes.pack1(self._pane('PlantUML source', self.text, scroll=True), True, True)
         panes.pack2(self._pane('Preview', self.preview), True, True)
-        panes.set_position(410)
+        panes.set_position(min(410, width // 2))
         self.get_content_area().pack_start(panes, True, True, 0)
         footer = Gtk.Box(spacing=8, margin=8)
         self.status = Gtk.Label(xalign=0, wrap=True, max_width_chars=62, selectable=True)

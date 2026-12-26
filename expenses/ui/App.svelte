@@ -28,6 +28,7 @@
   let configured = $state(Boolean(android.server()));
   let query = $state(''), remoteIds = $state(null), queue = $state([]), notice = $state(''), busy = $state(false), uploadInput;
   let selected = $state(null), showSettings = $state(false), detailBusy = $state(false), detailError = $state(''), productQuery = $state(''), product = $state(null);
+  let deletion = $state(), deleteBackdrop;
   let selectedItemTotal = $derived(selected?.items.reduce((a,i) => a + (i.total || 0), 0) ?? 0);
   let normalizedPrices = $state(false), currentMonth = $state(monthKey(new Date()));
   let searchTimer, noticeTimer, refreshing = false, generation = 0;
@@ -115,6 +116,8 @@
     const resizePrices = (event) => compactPrices = event.matches;
     narrowPrices.addEventListener('change', resizePrices);
     window.ledgerBack = () => {
+      if (detailBusy) return true;
+      if (deletion?.open) {deletion.close(); return true;}
       if (showSettings) {showSettings = false; return true;}
       if (selected) {selected = null; return true;}
       if (page === 'prices' && product && compactPrices) {void closeProduct(); return true;}
@@ -184,9 +187,18 @@
     item.package_size = Number.isFinite(amount) && amount > 0 ? {amount, unit} : null;
     delete item.package_warning;
   }
+  function deletePointer(event) {
+    const outside = event.target === deletion && event.type !== 'pointercancel';
+    if (event.type === 'pointerdown') {
+      deleteBackdrop = outside && event.button === 0 ? event.pointerId : undefined;
+    } else if (event.pointerId === deleteBackdrop) {
+      deleteBackdrop = undefined;
+      if (outside && !detailBusy) deletion.close();
+    }
+  }
   async function modify(action) {
     if (!selected || !online || detailBusy) return;
-    if (action === 'delete' && !confirm(t('Delete the receipt and its original photo from the server?'))) return;
+    if (action === 'delete' && !deletion?.open) return;
     detailBusy = true; detailError = '';
     try {
       const {id, shop, purchased, total, items} = $state.snapshot(selected);
@@ -338,7 +350,7 @@
 {/snippet}
 
 {#if selected}
-  <div class="veil"><div class="dialog wide" role="dialog" aria-modal="true" aria-label={t('Receipt details')} use:modal={() => selected = null}><div class="dialog-head"><div><span class="tag">{t('RECEIPT')} · {t(labels[selected.status])}</span><h2>{selected.shop || t('New receipt')}</h2></div><button class="icon" aria-label={t('Close')} onclick={() => selected = null}><X size={22}/></button></div>
+  <div class="veil"><div class="dialog wide" role="dialog" aria-modal="true" aria-label={t('Receipt details')} use:modal={() => {if (!detailBusy) selected = null;}}><div class="dialog-head"><div><span class="tag">{t('RECEIPT')} · {t(labels[selected.status])}</span><h2>{selected.shop || t('New receipt')}</h2></div><button class="icon" aria-label={t('Close')} disabled={detailBusy} onclick={() => selected = null}><X size={22}/></button></div>
     <div class="review-grid"><div class="receipt-source" class:with-ocr={Boolean(selected.raw)}>
       {#if selected.raw}<section class="ocr-panel" aria-label={t('Recognized OCR text')}><h3>{t('OCR text')}</h3>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (The OCR pane scrolls independently and needs keyboard focus.) -->
@@ -367,10 +379,24 @@
             <p class="muted"><strong>{t('Line-item total: {amount}.', {amount:rub(selectedItemTotal)})}</strong>{#if selected.total != null && selectedItemTotal === selected.total} {t('Matches the receipt total.')}{/if}</p>
             {#if selected.total != null && selectedItemTotal !== selected.total}<p class="error">{t('Difference from the receipt total: {amount}.', {amount:rub(Math.abs(selected.total - selectedItemTotal))})} {t(selectedItemTotal < selected.total ? 'Check for missing items. Any remainder will be saved as Other.' : 'Check the line amounts against the photo.')}</p>{/if}
           </div>
-          <div class="form-actions"><button class="primary" type="submit">{t('Save and mark reviewed')}</button>{#if ['failed','review'].includes(selected.status)}<button type="button" class="secondary" onclick={() => modify('retry')}>{t('Retry OCR')}</button>{/if}<button type="button" class="danger" onclick={() => modify('delete')}>{t('Delete receipt')}</button></div>
+          <div class="form-actions"><button class="primary" type="submit">{t('Save and mark reviewed')}</button>{#if ['failed','review'].includes(selected.status)}<button type="button" class="secondary" onclick={() => modify('retry')}>{t('Retry OCR')}</button>{/if}<button type="button" class="danger" onclick={() => {detailError = ''; deletion.showModal();}}>{t('Delete receipt')}</button></div>
         </fieldset>{#if !online}<p class="muted">{t('Reconnect to make changes.')}</p>{/if}{#if detailError}<p class="error" role="alert">{message(detailError)}</p>{/if}
       </form>
     </div></div></div>
+  <dialog class="deletion" bind:this={deletion} aria-labelledby="delete-heading" aria-describedby="delete-warning"
+    onpointerdown={deletePointer} onpointerup={deletePointer} onpointercancel={deletePointer}
+    oncancel={event => {if (detailBusy) event.preventDefault();}} onclose={() => deleteBackdrop = undefined}>
+    <div>
+      <h2 id="delete-heading">{t('Delete receipt')}</h2>
+      <p id="delete-warning">{t('Delete the receipt and its original photo from the server?')}</p>
+      {#if detailError}<p class="error" role="alert">{message(detailError)}</p>{/if}
+      {#if !online}<p class="muted">{t('Reconnect to make changes.')}</p>{/if}
+      <div class="form-actions">
+        <button class="secondary" disabled={detailBusy} onclick={() => deletion.close()}>{t('Cancel')}</button>
+        <button class="danger" disabled={!online || detailBusy} onclick={() => modify('delete')}>{t('Delete receipt')}</button>
+      </div>
+    </div>
+  </dialog>
 {/if}
 
 {#if showSettings}
@@ -378,3 +404,12 @@
 {/if}
 
 {#if notice}<div class="toast" role="status">{message(notice)}</div>{/if}
+
+<style>
+  .deletion { width: min(400px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 16px; background: var(--paper); color: inherit; }
+  .deletion::backdrop { background: #19241988; }
+  .deletion > div { padding: 20px; }
+  .deletion p { margin: 12px 0; line-height: 1.5; }
+  .deletion .form-actions { justify-content: flex-end; }
+  .deletion button { min-height: 48px; }
+</style>

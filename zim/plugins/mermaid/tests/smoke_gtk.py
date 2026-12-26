@@ -26,6 +26,9 @@ class DrivenEditor(editor.Editor):
     error = None
 
     def edit(self):
+        area = self.get_display().get_monitor_at_window(self.get_transient_for().get_window()).get_workarea()
+        width, height = self.get_default_size()
+        assert width <= area.width and height <= area.height
         self.phase = 0
         ticks = GLib.timeout_add(60, self._step_guarded)
         timeout = GLib.timeout_add_seconds(25, self._timed_out)

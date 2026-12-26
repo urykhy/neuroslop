@@ -135,11 +135,14 @@ try {
     await page.locator('input[type=file]').setInputFiles({ name: 'synthetic.xls', mimeType: 'application/vnd.ms-excel', buffer: XLSX.write(workbook, { bookType: 'biff8', type: 'buffer' }) });
     await preview.getByText('The workbook says 2 readings, but its data sheet contains 1 populated row.', { exact: true }).waitFor();
     await preview.getByRole('button', { name: 'Import 1 reading' }).waitFor();
-    await preview.getByRole('button', { name: 'Cancel' }).click();
+    await page.mouse.click(2, 2);
+    await preview.waitFor({ state: 'hidden' });
     await page.locator('input[type=file]').setInputFiles({ name: 'another.csv', mimeType: 'text/csv', buffer: Buffer.from('timestamp,systolic,diastolic,pulse,arm,tags,note\n2026-01-02T08:00,125,81,66,right,Evening,Imported\n') });
     await preview.getByRole('button', { name: 'Import 1 reading' }).click();
     await page.getByText('Imported 1 reading.', { exact: true }).waitFor();
-    await page.getByLabel('Filter by arm').selectOption('right');
+    const rightArm = page.getByRole('group', { name: 'Filter by arm' }).getByRole('button', { name: 'Right' });
+    await rightArm.click();
+    assert.equal(await rightArm.getAttribute('aria-pressed'), 'true');
     await page.getByText('Evening', { exact: true }).waitFor();
     assert.equal(await page.getByText('Morning', { exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Data & settings', exact: true }).click();

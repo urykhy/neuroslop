@@ -5,16 +5,26 @@ tasks:
     cmds:
       - task: android
 
+  setup:
+    desc: Install locked Svelte dependencies
+    cmds:
+      - |
+        set -eu
+        if [ -L node_modules ] && [ "$(readlink node_modules)" = .dev/frontend/node_modules ]; then
+          mkdir -p .dev/frontend
+          cp package.json package-lock.json .dev/frontend/
+          npm ci --prefix .dev/frontend
+        else
+          npm ci
+        fi
+
   frontend:deps:
     internal: true
     cmds:
-      - |
-        if [ ! -e node_modules ] && [ -d .dev/frontend/node_modules ]; then
-          ln -s .dev/frontend/node_modules node_modules
-        fi
+      - if [ ! -e node_modules ]; then ln -s .dev/frontend/node_modules node_modules; fi
     preconditions:
       - sh: test -d node_modules || test -d .dev/frontend/node_modules
-        msg: Run npm ci to install the frontend dependencies.
+        msg: Run task setup to install the frontend dependencies.
 
   dev:
     desc: Start the Svelte development server
@@ -32,6 +42,18 @@ tasks:
     desc: Run the unit tests
     cmds:
       - npm test
+
+  browser:setup:
+    desc: Install Playwright and Chromium under .dev
+    cmds:
+      - npm install --prefix .dev/browser --save-exact playwright@1.66.0
+      - PLAYWRIGHT_BROWSERS_PATH="$PWD/.dev/browsers" .dev/browser/node_modules/.bin/playwright install chromium
+
+  test:browser:
+    desc: Run the weather smoke tests on a temporary preview server
+    deps: [build]
+    cmds:
+      - PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$PWD/.dev/browsers}" node tests/browser.mjs
 
   install:
     desc: Build and install the debug APK on a connected Android device
