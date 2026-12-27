@@ -107,9 +107,7 @@ class SelectionSync:
          mime_utf8, mime_upper, mime_plain, self.prop, lock) = map(self.dpy.intern_atom, names)
         self.selections = (Xatom.PRIMARY, clipboard)
         self.text = (self.utf8, mime_utf8, mime_upper, mime_plain, Xatom.STRING)
-        # Accept plain text alongside known browser-specific clipboard formats.
-        # The source retains its original formats; only plain text is mirrored.
-        # Other mixed offers (such as text plus file URLs) are still rejected.
+        # Keep explicit copies restricted to known companion formats.
         metadata = ('MULTIPLE', 'SAVE_TARGETS', 'COMPOUND_TEXT', 'TEXT',
                     'LENGTH', 'LIST_LENGTH', 'CHARACTER_POSITION', 'SPAN', 'DELETE',
                     'HOSTNAME', 'IP_ADDRESS', 'USER', 'CLASS', 'NAME', 'CLIENT_WINDOW', 'OWNER_OS')
@@ -124,6 +122,7 @@ class SelectionSync:
         self.file_targets = {self.dpy.intern_atom(name) for name in (
             'x-special/gnome-copied-files', 'x-special/mate-copied-files',
             'application/x-kde-cutselection')}
+        self.primary_text_exclusions = self.file_targets | {self.dpy.intern_atom('text/uri-list')}
         self.history = deque()
         self.owned = {}
         self.outgoing = {}
@@ -270,7 +269,10 @@ class SelectionSync:
                 if self.png in targets and not targets & self.file_targets:
                     target = self.png
                     req.max_bytes = MAX_PNG_BYTES
-                elif targets <= self.allowed_text:
+                # Browser highlights can include private formats. Request only
+                # the plain text, never file copies or mixed URI lists.
+                elif (targets <= self.allowed_text or
+                      (req.selection == Xatom.PRIMARY and not targets & self.primary_text_exclusions)):
                     target = next((t for t in self.text if t in targets), None)
                 if target:
                     req.target = target

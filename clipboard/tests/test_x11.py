@@ -176,6 +176,15 @@ class X11Tests(unittest.TestCase):
     def test_primary_to_clipboard(self):
         self.check_direction_and_source_exit(Xatom.PRIMARY, self.clip, '選択\nsecond line')
 
+    def test_browser_highlight_with_extra_formats(self):
+        self.start_app()
+        private = self.dpy.intern_atom('application/x-browser-metadata')
+        owner = self.offer(Xatom.PRIMARY, b'word', extras=(self.html, private))
+        self.mirrored(self.clip)
+        self.assertEqual(self.dpy.get_selection_owner(Xatom.PRIMARY), owner)
+        self.assertEqual(self.read_selection(self.clip), b'word')
+        self.assertEqual(self.read_selection(self.clip, private), b'')
+
     def test_webkitgtk_text_with_custom_pasteboard_data(self):
         self.start_app()
         names = ('MULTIPLE', 'TIMESTAMP', 'SAVE_TARGETS', 'TEXT', 'COMPOUND_TEXT',

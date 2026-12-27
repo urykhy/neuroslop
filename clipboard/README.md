@@ -6,7 +6,9 @@ The latest supported selection wins: **highlighting text can replace an explicit
 copy**. The app leaves existing selections alone at startup. It syncs plain
 text and PNG images, and skips file copies and unsupported formats. When a
 browser offers plain text alongside HTML or WebKitGTK's custom clipboard data,
-Clipboard mirrors and stores only the plain text. If an app offers PNG
+Clipboard mirrors and stores only the plain text. For highlighted text (`PRIMARY`),
+other browser-specific formats are also ignored, but file copies and text mixed
+with URI lists are still skipped. If an app offers PNG
 alongside other image formats, Clipboard mirrors just PNG.
 It leaves the source selection owned by the copying app while it is available,
 so highlighting in a terminal stays visible. Once captured, the item remains
