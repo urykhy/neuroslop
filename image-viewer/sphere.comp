@@ -1,0 +1,37 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std430) readonly buffer Panorama { uint texels[]; };
+layout(binding = 1, std430) writeonly buffer Frame { uint pixels[]; };
+layout(push_constant) uniform Camera {
+    ivec2 sourceSize;
+    ivec2 size;
+    float yaw;       // fraction of a turn
+    float pitchCos;
+    float pitchSin;
+    float focal;
+} camera;
+
+vec4 samplePixel(ivec2 p) {
+    // Wrap at the longitude seam, but clamp at the poles.
+    int x = (p.x + camera.sourceSize.x) % camera.sourceSize.x;
+    int y = clamp(p.y, 0, camera.sourceSize.y - 1);
+    return unpackUnorm4x8(texels[y * camera.sourceSize.x + x]);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, camera.size))) return;
+    vec2 ray = (vec2(pixel) + 0.5 - vec2(camera.size) * 0.5) / camera.focal;
+    float y = camera.pitchSin - ray.y * camera.pitchCos;
+    float z = camera.pitchCos + ray.y * camera.pitchSin;
+    const float pi = 3.141592653589793;
+    float longitude = ray.x == 0.0 && z == 0.0 ? 0.0 : atan(ray.x, z);
+    vec2 uv = vec2(fract(0.5 + camera.yaw + longitude / (2.0 * pi)),
+                   0.5 - atan(y, length(vec2(ray.x, z))) / pi);
+    vec2 pos = uv * vec2(camera.sourceSize) - 0.5;
+    ivec2 p = ivec2(floor(pos));
+    vec2 f = fract(pos);
+    vec4 a = mix(samplePixel(p), samplePixel(p + ivec2(1, 0)), f.x);
+    vec4 b = mix(samplePixel(p + ivec2(0, 1)), samplePixel(p + ivec2(1, 1)), f.x);
+    pixels[pixel.y * camera.size.x + pixel.x] = packUnorm4x8(mix(a, b, f.y));
+}
