@@ -5,8 +5,9 @@ import unittest
 
 from ledger import ocr, parse_receipt
 from package_measure import ocr_package_size, package_size, without_ocr_measure
-from receipt_blocks import confirmed_payment, evidence_rows, expression, join_wrapped, proofread_name
-from receipt_layout import Line, Word, numeric_item, pair_rows, preferred_size, repeated_price_table
+from receipt_blocks import clean_name, confirmed_payment, evidence_rows, expression, join_wrapped
+from receipt_layout import (Line, Word, consensus_table, net_expression, numeric_item, pair_rows,
+                            preferred_size, proofread_name, repeated_price_table)
 from receipt_split_columns import split_values
 
 
@@ -15,6 +16,50 @@ def line(text, y):
 
 
 class ReceiptLayoutTest(unittest.TestCase):
+    def test_faint_tax_labels_photo(self):
+        photo = Path(__file__).resolve().parents[1] / '6f40a724-6f65-422a-894c-c73d25419cc0.jpg'
+        if not photo.is_file():
+            photo = photo.with_name('IMG_123.jpg')
+        if not photo.is_file() or not which('tesseract'):
+            self.skipTest('Original photo and Tesseract rus+eng are needed for the OCR regression')
+        receipt, _ = ocr(photo)
+        self.assertEqual(receipt['shop'], 'Перекрёсток')
+        self.assertEqual(receipt['purchased'], '2026-12-29T19:24')
+        self.assertEqual(receipt['total'], 239685)
+        items = receipt['items']
+        prices = [18999, 30999, 28999, 10999, 46999, 13999, 11499, 8999, 7499, 7499, 6999, 27999, 9999, 1199]
+        self.assertEqual([i['unit_price'] for i in items], prices)
+        self.assertEqual([i['quantity'] for i in items], ['1'] * 10 + ['2'] + ['1'] * 3)
+        self.assertEqual([i['unit'] for i in items], ['шт'] * 14)
+        self.assertEqual([i['total'] for i in items], prices[:10] + [13998] + prices[11:])
+        grams = [200, 90, 300, 150, 150, 950, 350, 180, 180, 35, 200, 240]
+        self.assertEqual([i['package_size'] for i in items], [dict(amount=750, unit='мл')] +
+                         [dict(amount=n, unit='г') for n in grams] + [None])
+        for idx, word in [(0, 'боржоми'), (1, 'пирог'), (3, 'кетчуп'), (7, 'хлеб'), (11, 'гранола'), (13, 'пакет')]:
+            self.assertIn(word, items[idx]['name'].lower())
+
+    def test_discounted_table_needs_repeated_net_expression_and_known_total(self):
+        def scan(text, y=100):
+            row = Line((Word('109.90', 10, y, 80, 30), Word(text, 220, y, 120, 30)))
+            return [('Хлеб 350г', row)]
+
+        def recover(scans, total=15980):
+            return consensus_table(scans, 180, 30, total, lambda word: False)
+
+        good, clipped, conflict = scan('79.90*2'), scan('79,902', 104), scan('79.90*4')
+        item, = recover([good, clipped, conflict])
+        self.assertEqual((item['unit_price'], item['quantity'], item['total']), (7990, '2', 15980))
+        self.assertIn('ocr_warning', item)
+        weighed, = consensus_table([good, clipped], 180, 30, 15980, lambda word: False,
+                                   [(65, 'шт'), (116, 'кг')])
+        self.assertEqual(weighed['unit'], 'кг')
+        for scans in ([good], [clipped, clipped], [good, clipped, conflict, conflict], [good, scan('79.90*2', 145)]):
+            with self.subTest(scans=scans):
+                self.assertEqual(recover(scans), [])
+        self.assertEqual(recover([good, clipped], 15981), [])
+        self.assertEqual(recover([good, clipped], None), [])
+        self.assertIsNone(net_expression(Line((Word('0.751', 220, 100, 80, 30),)), 180))
+
     def test_payment_requires_matching_footer_and_column_at_same_height(self):
         footer = [line('КИ? =410, 50', 100)]
         self.assertTrue(confirmed_payment(footer, [(115, 41050)], 30, 41050))
@@ -81,6 +126,16 @@ class ReceiptLayoutTest(unittest.TestCase):
         words = [line('Орехи', 105), line('?? 10% 179.99 169.99', 145),
                  line('Хлеб', 185), line('НДС 10% 99.99', 225)]
         self.assertEqual([name for name, _ in pair_rows(words, 70, 300, 30)], ['Хлеб'])
+
+    def test_table_header_is_not_a_wrapped_product_name(self):
+        rows = [line('Цена AO скидки Скиака Цена Кол-во ИТОГО', 100), line('Вода 0.75л', 145)]
+        self.assertEqual(clean_name(rows), 'Вода 0.75л')
+
+    def test_broken_rate_and_fused_multiplier_still_locate_price_cells(self):
+        for text, expected in [('HAC Zz, 119 11.9941', ['Пакет']), ('HAC Zz, 119', []), ('119 11.9941', [])]:
+            with self.subTest(text=text):
+                rows = pair_rows([line('Пакет', 100), line(text, 140)], 70, 200, 30)
+                self.assertEqual([name for name, _ in rows], expected)
 
     def test_multiplication_disambiguates_conflicting_total_reads(self):
         result = numeric_item(dict(unit=['399.99'] * 3, total=['499.99'] * 2 + ['399.99'] * 2,

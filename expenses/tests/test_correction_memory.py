@@ -49,6 +49,113 @@ class CorrectionMemoryTest(unittest.TestCase):
         for raw, shop in [(RAW_NAME.replace('150', '250'), SHOP), (RAW_NAME, 'Магнит')]:
             self.assertFalse(self.store.detail(self.draft(name=raw, shop=shop))['suggestions'])
 
+    def test_known_goods_recover_noisy_print_without_changing_draft(self):
+        cases = [
+            ('4765Bona БОРЖОМИ МИН.ГИДРОКаР .9.757', 'Боржоми', 'ЗобБола боржоми мин .гиапрокар', 750, 'мл'),
+            ('ЧББбСИоБ . КЕТЧУП NEYO викат. 3009г', 'Кетчуп Лечо', 's770C NOB. Кетчуп ЛЕЧО в/кат', 300, 'г'),
+            ('С.ВКТ.Бруск.из BAN.T.C кеш', 'Брускетта из вяленых томатов с кешью',
+             '7939СВЕТ.БРУСК Из вял.Т,С кеш', 150, 'г'),
+        ]
+        for old, approved, new, amount, unit in cases:
+            with self.subTest(product=approved):
+                pack = dict(amount=amount, unit=unit)
+                self.approve(self.draft(old, size=pack), name=approved, category='Продукты')
+                receipt = self.store.detail(self.draft(new, size=pack, price=2468))
+                item, = receipt['items']
+                self.assertEqual(receipt['suggestions'][item['ocr_id']],
+                                 dict(name=approved, category='Продукты', kind='similar'))
+                self.assertEqual((item['name'], item['category'], item['package_size'], item['unit_price']),
+                                 (new, 'Другое', pack, 2468))
+
+    def test_unchanged_approved_title_can_fix_a_new_typo(self):
+        self.approve(self.draft('Кефир Простоквашино'))
+        receipt = self.store.detail(self.draft('Кефир Простоквашиио'))
+        self.assertEqual(next(iter(receipt['suggestions'].values()))['name'], 'Кефир Простоквашино')
+
+    def test_prefill_requires_repeated_exact_print_and_compatible_price(self):
+        pack = dict(amount=350, unit='г')
+        def purchase(price):
+            return self.draft('Хле6 зерновой', price=price, size=pack)
+
+        def evidence(rid):
+            receipt = self.store.detail(rid)
+            return receipt['recognition'][receipt['items'][0]['ocr_id']]
+
+        self.approve(purchase(9000), name='Хлеб зерновой')
+        draft = purchase(9600)
+        self.assertFalse(evidence(draft)['prefill'])
+        second = purchase(10000)
+        self.approve(second, name='Хлеб зерновой')
+        self.assertTrue(evidence(draft)['prefill'])
+        self.assertGreaterEqual(evidence(draft)['confidence'], 95)
+        self.assertEqual(self.store.detail(draft)['items'][0]['name'], 'Хле6 зерновой')
+        odd = purchase(96000)
+        self.assertFalse(evidence(odd)['prefill'])
+        self.assertTrue(evidence(odd)['unusual_price'])
+        self.assertEqual(evidence(odd)['typical_price'], 9500)
+        self.assertEqual(self.store.detail(odd)['items'][0]['unit_price'], 96000)
+        with self.store.db() as db:
+            db.execute('DELETE FROM receipt WHERE id=?', (second,))
+        self.assertFalse(evidence(draft)['prefill'])
+        self.assertFalse(evidence(odd)['unusual_price'])
+
+    def test_learning_requires_repeated_unambiguous_letter_edits(self):
+        self.approve(self.draft('Сахар'))
+        draft = self.draft('Сажар')
+        self.approve(self.draft('Жлеб'), name='Хлеб')
+        self.assertFalse(self.store.detail(draft)['suggestions'])
+        self.approve(self.draft('Мажра'), name='Махра')
+        receipt = self.store.detail(draft)
+        hint, = receipt['suggestions'].values()
+        self.assertEqual(hint['name'], 'Сахар')
+        self.assertFalse(next(iter(receipt['recognition'].values()))['prefill'])
+        self.approve(self.draft('Кожка'), name='Кошка')
+        self.assertFalse(self.store.detail(draft)['suggestions'])
+
+    def test_quality_uses_latest_review_and_excludes_unverified_hints(self):
+        self.approve(self.draft('Булка белая'), name='Булочка белая')
+        rid = self.draft('Булка белая')
+        self.approve(rid, name='Булочка белая')
+        quality = self.store.snapshot()['quality']
+        self.assertEqual(quality['total']['offered'], 1)
+        self.assertEqual(quality['total']['kept'], 1)
+        self.approve(rid, name='Булка белая')
+        quality = self.store.snapshot()['quality']
+        self.assertEqual(quality['total']['receipts'], 2)
+        self.assertEqual(quality['total']['name'], 1)
+        self.assertEqual(quality['total']['kept'], 0)
+        self.assertEqual(quality['periods'][0]['offered'], 1)
+        self.assertNotIn('Булка', json.dumps(quality, ensure_ascii=False))
+
+    def test_client_cannot_invent_an_accepted_suggestion(self):
+        rid = self.draft('Печенье')
+        draft = self.store.detail(rid)
+        draft['suggestions'][draft['items'][0]['ocr_id']] = dict(name='Печенье', category='Другое', kind='exact')
+        with self.store.db() as db:
+            row = db.execute('SELECT * FROM receipt WHERE id=?', (rid,)).fetchone()
+            self.store.approve(db, row, draft)
+        self.assertEqual(self.store.snapshot()['quality']['total']['offered'], 0)
+
+    def test_known_goods_require_same_shop_unit_pack_and_printed_numbers(self):
+        pack = dict(amount=250, unit='г')
+        self.approve(self.draft('СЫР творожн. 5%', size=pack), name='Сыр творожный 5%', category='Продукты')
+        self.approve(self.draft('Творог деревенский', size=pack), name='Творог натуральный', unit='кг')
+        for raw, size, shop in [('СЫР творожн. 5%', dict(amount=500, unit='г'), SHOP),
+                                ('Сыр творожный 5%', None, SHOP), ('Сыр творожный 9%', pack, SHOP),
+                                ('Сыр творожный 5%', pack, 'Магнит'), ('Творог натуральный нар', pack, SHOP)]:
+            with self.subTest(raw=raw, size=size, shop=shop):
+                self.assertFalse(self.store.detail(self.draft(raw, size=size, shop=shop))['suggestions'])
+
+    def test_casing_variants_agree_but_competing_products_block_a_suggestion(self):
+        pack = dict(amount=350, unit='г')
+        self.approve(self.draft('КОЛОМ. хлеб ДАНИЛОВСКИЙ нар', size=pack), name='хлеб ДАНИЛОВСКИЙ')
+        self.approve(self.draft('Колон.хлеб даниловский нар', size=pack), name='Хлеб даниловский')
+        draft = self.draft('алом.Хлеб ДАНИЛОВСКИЙ нар', size=pack)
+        hint, = self.store.detail(draft)['suggestions'].values()
+        self.assertEqual(hint['name'].lower(), 'хлеб даниловский')
+        self.approve(self.draft('Другой хлеб', size=pack), name='Хлеб даниловский нар')
+        self.assertFalse(self.store.detail(draft)['suggestions'])
+
     def test_merge_preserves_receipt_lines_and_updates_search_and_suggestions(self):
         self.approve(self.draft('Молоко'))
         first = self.draft('Молко', price=12000)

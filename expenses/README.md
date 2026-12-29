@@ -51,11 +51,42 @@ Enable USB debugging before installing. If more than one device or emulator is c
 - In **Prices**, filter by name and sort by most recent, name A–Z, or name Z–A. The filter and sort order stay in effect after a rename or merge.
 - Online, press **Rename** on a product row. Enter submits a rename. To merge duplicates, check several products with the same selling unit, press **Merge duplicates**, choose a checked name or type a new one, then confirm. Selections persist across searches. Changes apply to reviewed receipts across all stores without deleting purchases or changing categories, quantities, paid prices, or totals. Drafts are untouched.
 - When merging different pack sizes, **Keep original sizes** applies a common name but keeps separate price histories. To correct wrongly recorded sizes, choose one of the selected sizes instead. This rewrites the pack size on all selected purchases and changes calculated prices per kg or litre.
+- If a price table does not balance, OCR retries partially readable headers using a different page layout. For unreadable tax labels it can also read the item column at several scales with local contrast enhancement. This second method requires matching net prices and whole-number quantities from at least two passes per row. Both retries require an exact match to the printed or fiscal QR total. Check the flagged names, units and prices before approval.
 - If item blocks do not balance and the split-column reader finds no items, OCR retries with the two sides of the paper straightened independently. It uses the retry only when the rows add up to a total supported by the receipt, never just their sum. Faint dates get a separate high-contrast footer pass. These retries can take longer and do not change previously stored receipts.
 - Product comparisons use the same name, selling unit, and package size. New OCR drafts put recognized measurements such as `250мл` and `450г` in the package-size field, not in the title or purchased quantity. On curved receipts, an unrecognized Russian word is corrected only if another OCR pass read a close dictionary match in the same position. Review can correct the title and size. Weighed goods already priced per kg are not converted a second time. Unclear sizes and multipacks may need manual entry.
-- After you approve an OCR correction, the local server remembers the original OCR text and the approved name and category for that shop. New drafts show suggestions in both interfaces; click **Применить** to use one. Matching tolerates differences in spacing, punctuation and similar Cyrillic/Latin letters, but checks printed numbers and units. A package size embedded in an older OCR title can match the same size in a new draft’s separate field. Conflicting prior reviews suppress suggestions, and deleting a receipt removes its examples. This never changes quantity, price, or total and does not learn from old approved receipts that lack OCR item provenance.
+- The local server compares draft items with both original OCR text and approved product names from that shop. Even a name approved without editing can help fix a later typo. Matches require compatible selling units and pack sizes, including sizes printed in older OCR titles. With a matching pack, the reader can also recognize a known name surrounded by printer abbreviations. Conflicting matches are withheld. Deleting a receipt removes its examples. Old approved receipts without OCR item provenance are not used.
 - The phone can discard photos before upload starts. Once a transfer may have reached the server, retries use the same ID until it receives a definitive response. The full photo is removed from the phone after acknowledgement. Deleting a server receipt online also deletes its original; no automatic deletion is configured. Original photos are viewed online.
 - Android's cached receipt list and charts are read-only offline. Offline search matches prefixes and tolerates a single typo in longer words. Online search uses SQLite FTS5 and Russian word normalization. The web UI also falls back to its last cached list, but camera queuing and background upload are Android features.
+
+## Learning from reviews
+
+The server builds product profiles locally from independent approved receipts. It uses spelling, the number of supporting purchases, package size and price compatibility to score a match. Scores are heuristics, not probabilities. Recurring letter substitutions must be unambiguous and appear on at least two receipts at that shop. They can support a match to a known name, never rewrite numbers or change text globally.
+
+- **Apply** (**Применить**) uses a proposed name and category. Fuzzy matches always require a choice. For other possible products, focus the product name to search previous purchases.
+- Only scores of 95 or higher can prefill the editor. This requires an exact, unambiguous OCR spelling on at least two prior receipts, a compatible pack and price, and no existing OCR or package warning. **Undo** (**Отменить**) restores the previous name and category. Closing without saving discards changes.
+- Prices, quantities, units, sizes and totals are never prefilled from history. If the unit price is less than half or more than double the recent median, the editor asks you to check the photo. The median uses one positive unit price per receipt from up to 12 recent purchases, with at least two required for a warning.
+
+## OCR verification history
+
+Each successful recognition, including a retry, saves the original fields, raw text and algorithm version in the local SQLite `ocr_run` table. Approval records a comparison with the latest run in `ocr_verification`. Rows are matched by OCR identity, so reordering or buying the same product twice does not confuse the comparison. The `changes` JSON contains receipt and item field differences, added products and removed OCR IDs. An empty comparison means the reviewer accepted the result unchanged.
+
+Later edits create revisions against the same original, not additional recognition attempts. Identical consecutive saves are ignored. For accuracy reports, use only the latest verification per run. Product merges do not rewrite this history. A changed product title may be a preferred label rather than a recognition error. The history does not automatically alter OCR or prices.
+
+On upgrade, unapproved drafts get a `legacy` baseline. Previously approved receipts keep their existing correction suggestions, but no missing OCR fields are inferred. Deleting a receipt deletes all its runs and verification records. The additional history stays server-side and is not included in the phone cache.
+
+Open **Receipts → Recognition quality** to compare all recorded reviews or select a capture month and OCR version. Percentages describe fields retained after review, not independently measured accuracy. Added and removed items are counted separately. Pack statistics exclude items without a pack in either version. **Suggestions kept** counts offers whose name and category both survive review, including prefills. Only aggregate counts go into the snapshot and offline cache.
+
+### Replay the same samples across versions
+
+Use a **stopped, checkpointed copy** containing `ledger.sqlite3` and `photos/`, not the live data directory. The command opens SQLite read-only without starting the server or migrating the database. It excludes each evaluated receipt from its own matching history. Other approved receipts, including later purchases, can supply examples, so this is not a simulation of the original purchase date.
+
+```sh
+task --silent ocr:compare -- --data /path/to/copy > /tmp/ocr-before.json
+# After changing the recognizer, use the same copy:
+task --silent ocr:compare -- --data /path/to/copy --baseline /tmp/ocr-before.json
+```
+
+The report contains photo/reference fingerprints and agreement flags, not names or raw receipt text. A column passes only if all its rows agree in order. The name summary compares individual rows only where the complete sequence of line amounts agrees. Suggested names simulate accepting every hint, not actual user acceptance. A formerly passing receipt check that fails makes the command exit nonzero, even if another receipt improves. Different sample sets are rejected.
 
 ## Tests
 

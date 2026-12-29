@@ -10,14 +10,15 @@ import re
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from package_measure import ocr_package_size, without_ocr_measure
-from receipt_layout import AMOUNT, QTY, as_kopecks, fold, is_footer, is_tax, preferred_size, read_lines
+from receipt_layout import (AMOUNT, QTY, TABLE_HEADING, as_kopecks, fold, is_footer, is_tax,
+                            preferred_size, proofread_name, read_lines)
 
 
 EXPRESSION = re.compile(fr'({AMOUNT})([*×xх%]|[849](?=1\b))?({QTY})', re.I)
 LINE_AMOUNT = re.compile(fr'(?<![\d.,])({AMOUNT})[.,]*$')
 TAX_LABEL = re.compile(r'^\W*(?:[нпч4][дтао]?[сг]|на|ig)\s*(?:\d{1,2}\s*%|[sз5][z27%]|№|\d{1,2}\s*[=—-])', re.I)
 UNIT = re.compile(r'\b(кг|шт|ш[пт]|wt|wr|ит|ut|kg|л|l|г)\b', re.I)
-HEADER = re.compile(r'\b[а-я]{0,3}ссов\w*\s+чек|онлайн\s*[-–]\s*касса', re.I)
+HEADER = re.compile(r'\b[а-я]{0,3}ссов\w*\s+чек|онлайн\s*[-–]\s*касса|' + TABLE_HEADING.pattern, re.I)
 TEXT_PRICE = re.compile(fr'(?<!\d)({AMOUNT})\s*[*×xх%]\s*({QTY})\s*'
                         fr'(шт|шп|кг|г|л|мл|pcs|kg|wt|ut)?\s*\.?\s*(=)?\s*({AMOUNT})\s*[|—.]*$', re.I)
 QTY_FIRST = re.compile(fr'(?<![\d.,])({QTY})\s*[*×xх]\s*({AMOUNT})\s*=\s*({AMOUNT})[АБВГДЕAB]?[ |—.]*$', re.I)
@@ -208,27 +209,6 @@ def clean_name(lines, known_word=None):
     joined = re.sub(r'\s+([,;])', r'\1', join_wrapped(parts, known_word).replace('‚', ','))
     joined = re.sub(r'(?<=[a-zа-яё])([,;])(?=[a-zа-яё])', r'\1 ', joined, flags=re.I)
     return re.sub(r'^(?:[a-zа-яё]\s+)?\d{1,3}(?:[.)]\s*|\s+)(?=[a-zа-яё])', '', joined, flags=re.I).strip()[:250]
-
-
-def proofread_name(name, references, known_word):
-    """Fix unknown OCR words only if another aligned read saw a close known word."""
-    if not known_word:
-        return name
-    tokens = re.split(r'([\s/-]+)', name)
-    variants = [re.split(r'([\s/-]+)', ref) for ref in references]
-    # A bad read can leave one trailing token where the selected read found a size.
-    variants = [row for row in variants if len(row) - len(tokens) in (0, 2)
-                and [x.strip() for x in row[1:len(tokens):2]] == [x.strip() for x in tokens[1::2]]]
-    for i in range(0, len(tokens), 2):
-        observed = tokens[i].lower()
-        if not re.fullmatch('[а-яё]{4,}', observed) or known_word(observed):
-            continue
-        choices = {row[i].lower() for row in variants if len(row[i]) == len(observed)
-                   and re.fullmatch('[а-яё]+', row[i], re.I) and known_word(row[i].lower())
-                   and sum(a != b for a, b in zip(observed, row[i].lower())) == 1}
-        if len(choices) == 1:
-            tokens[i] = choices.pop()
-    return ''.join(tokens)
 
 
 def sentence_case(name):

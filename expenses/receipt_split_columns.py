@@ -8,8 +8,8 @@ import re
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from package_measure import ocr_package_size, without_ocr_measure
-from receipt_blocks import SKU, clean_name, proofread_name, sentence_case, trace_name_lines
-from receipt_layout import AMOUNT, QTY, as_kopecks, read_lines
+from receipt_blocks import SKU, clean_name, sentence_case, trace_name_lines
+from receipt_layout import AMOUNT, QTY, as_kopecks, proofread_name, read_lines
 
 
 LEFT = re.compile(fr'({QTY})[*×xх]({AMOUNT})[.=]*', re.I)

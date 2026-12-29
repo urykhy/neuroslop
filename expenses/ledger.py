@@ -20,11 +20,13 @@ import pymorphy3
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 import zxingcpp
 
-from correction_memory import add_origins, record_review, suggestions
+from correction_memory import add_origins, recognition, record_review
 from package_measure import ocr_package_size, package_size, validate_size, without_ocr_measure
 from receipt_blocks import block_items, text_items
-from receipt_layout import header_geometry, layout_items, read_lines, repeated_price_table, single_tablet_item
+from receipt_layout import (header_geometry, layout_items, read_lines, recover_table,
+                            repeated_price_table, single_tablet_item)
 from receipt_split_columns import split_column_items
+from verification_history import capture, recognition_quality, record_verification
 
 
 ROOT = Path(__file__).resolve().parent
@@ -189,8 +191,16 @@ def ocr(path):
                 positioned, name_text = single_tablet_item(gray, plain_page, sparse, known_total, work, run)
             except (subprocess.SubprocessError, OSError):
                 logging.warning('Tablet OCR failed for %s', path.name, exc_info=True)
-        candidates = [positioned, headline['items'], alternate['items']]
-        reconciled = any(balances(rows, known_total) for rows in candidates)
+        text_candidates = [headline['items'], alternate['items']]
+        reconciled = any(balances(rows, known_total) for rows in (positioned, *text_candidates))
+        if not reconciled and known_total:
+            try:
+                recovered, raw = recover_table(gray, page, work, run, known_total, morphology().word_is_known)
+                if recovered:
+                    positioned, name_text = recovered, raw
+                    reconciled = True
+            except (subprocess.SubprocessError, OSError):
+                logging.warning('Contrast table OCR failed for %s', path.name, exc_info=True)
         if not reconciled and not positioned:
             try:
                 block_rows, block_text, block_total = block_items(gray, work, run, morphology().word_is_known)
@@ -223,7 +233,7 @@ def ocr(path):
             result[key] = alternate[key]
     # Prefer an exact reconciliation to a longer but incomplete pass. On a
     # tie keep the positioned read, which also has package and warning data.
-    result['items'] = max(candidates, key=lambda rows: (balances(rows, known_total), len(rows)))
+    result['items'] = max((positioned, *text_candidates), key=lambda rows: (balances(rows, known_total), len(rows)))
     if sparse:
         for key in ('shop', 'total', 'purchased'):
             if result[key] in ('', None):
@@ -277,15 +287,30 @@ class Store:
                     PRIMARY KEY (receipt_id, item_id)
                 );
                 CREATE INDEX IF NOT EXISTS correction_by_shop ON correction_example(shop_key, source_key);
+                CREATE TABLE IF NOT EXISTS ocr_run (
+                    id INTEGER PRIMARY KEY, receipt_id TEXT NOT NULL REFERENCES receipt(id) ON DELETE CASCADE,
+                    captured TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, version TEXT NOT NULL,
+                    original TEXT NOT NULL, raw TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS runs_by_receipt ON ocr_run(receipt_id, id);
+                CREATE TABLE IF NOT EXISTS ocr_verification (
+                    id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES ocr_run(id) ON DELETE CASCADE,
+                    verified TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, changes TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS reviews_by_run ON ocr_verification(run_id, id);
             ''')
             # Pre-existing drafts still contain untouched OCR names. On an already
             # approved legacy receipt, there is no trustworthy item-to-OCR mapping.
             db.execute('BEGIN IMMEDIATE')
-            for row in db.execute("SELECT id, items FROM receipt WHERE status='review'").fetchall():
+            for row in db.execute("SELECT id, shop, purchased, total, items, raw FROM receipt WHERE status='review'").fetchall():
                 items = json.loads(row['items'])
                 if any(not item.get('ocr_id') for item in items):
+                    items = add_origins(items)
                     db.execute('UPDATE receipt SET items=? WHERE id=?',
-                               (json.dumps(add_origins(items), ensure_ascii=False), row['id']))
+                               (json.dumps(items, ensure_ascii=False), row['id']))
+                if not db.execute('SELECT 1 FROM ocr_run WHERE receipt_id=?', (row['id'],)).fetchone():
+                    original = dict(shop=row['shop'], purchased=row['purchased'], total=row['total'], items=items)
+                    capture(db, row['id'], original, row['raw'], version='legacy')
 
     @contextlib.contextmanager
     def db(self):
@@ -317,10 +342,19 @@ class Store:
             if not row:
                 raise cp.HTTPError(404)
             value = self.serialize(row)
-            return {**self.public(value), 'suggestions': suggestions(db, value)}
+            hints, evidence = recognition(db, value)
+            return {**self.public(value), 'suggestions': hints, 'recognition': evidence}
 
     def approve(self, db, row, payload):
         shop, purchased, total, items = validated(payload, json.loads(row['items']))
+        offers = {}
+        shown = payload.get('suggestions')
+        if row['status'] == 'review' and isinstance(shown, dict) and shown and shop == row['shop']:
+            # Only count hints delivered to this editor and still supported by
+            # the database. Client fields cannot manufacture training labels.
+            hints, _ = recognition(db, self.serialize(row))
+            offers = {item_id: hint for item_id, hint in hints.items() if hint == shown.get(item_id)}
+        record_verification(db, row['id'], dict(shop=shop, purchased=purchased, total=total, items=items), offers)
         db.execute("UPDATE receipt SET shop=?,purchased=?,total=?,items=?,status='approved',error='' WHERE id=?",
                    (shop, purchased, total, json.dumps(items, ensure_ascii=False), row['id']))
         record_review(db, row['id'], shop, items)
@@ -409,7 +443,7 @@ class Store:
         with self.db() as db:
             db.execute('BEGIN')
             rows = db.execute('SELECT id, created, shop, purchased, total, items, status, error FROM receipt ORDER BY coalesce(nullif(purchased,\'\'), created) DESC')
-            return dict(receipts=[self.public(self.serialize(row)) for row in rows],
+            return dict(receipts=[self.public(self.serialize(row)) for row in rows], quality=recognition_quality(db),
                         budgets=dict(db.execute('SELECT category, amount FROM budget')), categories=CATEGORIES)
 
     def index(self, db, rid):
@@ -470,10 +504,12 @@ class Store:
         rid = row['id']
         try:
             data, raw = reader(self.photos / f'{rid}.{row["ext"]}')
+            items = add_origins(data['items'])
             with self.db() as db:
                 changed = db.execute("UPDATE receipt SET shop=?, purchased=?, total=?, items=?, raw=?, status='review', error='' WHERE id=? AND status='pending'",
-                                     (data['shop'], data['purchased'], data['total'], json.dumps(add_origins(data['items']), ensure_ascii=False), raw, rid))
+                                     (data['shop'], data['purchased'], data['total'], json.dumps(items, ensure_ascii=False), raw, rid))
                 if changed.rowcount:
+                    capture(db, rid, dict(data, items=items), raw)
                     self.index(db, rid)
         except Exception:
             logging.exception('OCR failed for %s', rid)

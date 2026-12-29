@@ -6,12 +6,13 @@ from decimal import Decimal
 import csv
 import re
 
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from package_measure import ocr_package_size, without_ocr_measure
 
 AMOUNT = r'\d{1,8}[.,]\d{2}'
 QTY = r'\d{1,5}(?:[.,]\d{1,3})?'
+TABLE_HEADING = re.compile(r'\bцена\s+кол[-– ]?во\W+итого?\b', re.I)
 
 
 @dataclass(frozen=True)
@@ -86,13 +87,19 @@ def is_tax(line):
             or re.match(r'^\W*[на][даои]?с\s+№', text) is not None and len(re.findall(AMOUNT, text)) >= 2)
 
 
+def table_price_row(line):
+    # A damaged rate and a fused multiplier ("НАС Zz, 119 11.9941") can
+    # still locate a row. The separate cell reads determine its actual values.
+    return is_tax(line) or re.match(r'^\W*н[даои]?с\s+\S+\s+\d+[.,]?\d*\s+\d+[.,]\d{3,4}$', fold(line.text))
+
+
 def is_footer(line):
     return re.search(r'^\W*скидка\s+на\s+чек|^\W*итог(?:о)?(?:[\s:;=]|$)|наличными|безналичн|'
                      r'сумма\s+н[дао]с|место\s+расч[её]т|\b\d{2}[./]\d{2}[./]\d{2,4}\s+\d\d:\d\d',
                      fold(line.text)) is not None
 
 
-def pair_rows(lines, header_bottom, footer_top, glyph):
+def pair_rows(lines, header_bottom, footer_top, glyph, price_row=table_price_row):
     """Pair each tax/price row with nearby name rows directly above it."""
     awaiting, pairs = [], []
     for line in sorted(lines, key=lambda row: row.center):
@@ -100,7 +107,7 @@ def pair_rows(lines, header_bottom, footer_top, glyph):
             continue
         if is_footer(line):
             break
-        if is_tax(line):
+        if price_row(line):
             names = []
             cursor = line.center
             for candidate in reversed(awaiting):
@@ -346,10 +353,7 @@ def numeric_item(values):
     return price, format(qty.normalize(), 'f') if qty else '', total, True
 
 
-def layout_items(gray, page, work, run):
-    geometry = header_geometry(page)
-    if not geometry:
-        return [], ''
+def table_bounds(gray, page, geometry):
     gross, discount, net, qty_header, last = geometry
     h = max(12, (gross.height + discount.height + net.height + qty_header.height) / 4)
     baseline = max(gross.y + gross.height, discount.y + discount.height, net.y + net.height, qty_header.y + qty_header.height)
@@ -357,6 +361,155 @@ def layout_items(gray, page, work, run):
     bottom = min((line.top for line in page if line.top > baseline + h and is_footer(line)), default=gray.height)
     left = max(0, round(gross.x - 2 * h))
     names_right = min(gray.width, round(qty_header.right - 1.4 * h))
+    return h, baseline, (left, top, names_right, bottom)
+
+
+def net_expression(line, net_left):
+    # Restrict the read to the net price and quantity. Never treat a repeated
+    # pre-discount price as confirmation of the selling price.
+    # A product's volume suffix (e.g. 0.751) can occupy the same lane.
+    if not any(w.x < net_left and re.search(AMOUNT, w.text) for w in line.words):
+        return None
+    text = ''.join(w.text for w in line.words if w.x >= net_left).strip('.,‚_')
+    match = re.fullmatch(fr'({AMOUNT})([*×xх%=]?)(\d{{1,4}})', text)
+    if match:
+        price, operator, qty = match.groups()
+        price, qty = as_kopecks(price), int(qty)
+        if qty and price:
+            return price, qty, bool(operator)
+    return None
+
+
+def proofread_name(name, references, known_word):
+    """Fix unknown OCR words only if another aligned read saw a close known word."""
+    if not known_word:
+        return name
+    tokens = re.split(r'([\s/-]+)', name)
+    variants = [re.split(r'([\s/-]+)', ref) for ref in references]
+    # A bad read can leave one trailing token where the selected read found a size.
+    variants = [row for row in variants if len(row) - len(tokens) in (0, 2)
+                and [x.strip() for x in row[1:len(tokens):2]] == [x.strip() for x in tokens[1::2]]]
+    for i in range(0, len(tokens), 2):
+        observed = tokens[i].lower()
+        if not re.fullmatch('[а-яё]{4,}', observed) or known_word(observed):
+            continue
+        choices = {row[i].lower() for row in variants if len(row[i]) == len(observed)
+                   and re.fullmatch('[а-яё]+', row[i], re.I) and known_word(row[i].lower())
+                   and sum(a != b for a, b in zip(observed, row[i].lower())) == 1}
+        if len(choices) == 1:
+            tokens[i] = choices.pop()
+    return ''.join(tokens)
+
+
+def table_name(names, known_word):
+    # Don't count the final digit of a split weight ("3 5г") as a separate pack.
+    reads = [(name, ocr_package_size(name)) for name in names
+             if not re.search(r'\d\s+\d+\s*(?:г|гр|мл|л|кг)$', name, re.I)]
+    size, unsure = preferred_size(*(measure for _, measure in reads))
+    titles = [without_ocr_measure(name, measure) for name, measure in reads if measure == size]
+    if not titles:
+        return names[0], size, True
+
+    def score(title):
+        return sum(len(word) for word in re.findall('[а-яё]{3,}', title.lower()) if known_word(word))
+
+    title = max(titles, key=score).strip(' ‚,:<>')
+    return proofread_name(title, names, known_word), size, unsure
+
+
+def consensus_table(scans, net_left, glyph, total, known_word, unit_words=()):
+    """One vote per scale and row. A missing operator can corroborate, not initiate, a read."""
+    anchors = max(scans, key=len, default=[])
+    if not total or not 1 <= len(anchors) <= 60:
+        return []
+    items = []
+    for _, row in anchors:
+        votes, explicit, names = Counter(), set(), []
+        for scan in scans:
+            nearby = [(name, other) for name, other in scan if abs(other.center - row.center) < glyph * .6]
+            if len(nearby) != 1:
+                continue
+            name, other = nearby[0]
+            expression = net_expression(other, net_left)
+            if not expression:
+                continue
+            price, qty, operator = expression
+            votes[price, qty] += 1
+            if operator:
+                explicit.add((price, qty))
+            if name:
+                names.append(re.sub(r'(?<=\d)r$', 'г', name, flags=re.I))
+        best = votes.most_common(2)
+        if not names or not best or best[0][1] < 2 or best[0][0] not in explicit:
+            return []
+        if len(best) > 1 and best[0][1] == best[1][1]:
+            return []
+        (price, qty), _ = best[0]
+        name, size, unsure = table_name(names, known_word)
+        unit = next((unit for y, unit in unit_words if abs(y - row.center) < glyph * .65), 'шт')
+        item = dict(name=name[:250], quantity=str(qty), unit=unit,
+                    unit_price=price, total=price * qty, category='Другое', package_size=size,
+                    ocr_warning='Check the item name, unit and prices against the photo')
+        if unsure:
+            item['package_warning'] = 'Check the pack weight or volume against the photo'
+        items.append(item)
+    return items if sum(item['total'] for item in items) == total else []
+
+
+def recover_table(gray, page, work, run, total, known_word):
+    if not total:
+        return [], ''
+    geometry = header_geometry(page)
+    if not geometry and any(TABLE_HEADING.search(fold(line.text)) for line in page):
+        # A partial heading is a reason to retry segmentation, not enough to
+        # guess column positions. Require the complete geometry on the retry.
+        path = work / 'table-page.png'
+        gray.save(path)
+        page = read_lines(run([str(path), 'stdout', '-l', 'rus', '--psm', '6', 'tsv']))
+        geometry = header_geometry(page)
+        if geometry:
+            items, text = layout_items(gray, page, work, run)
+            amounts = [item['total'] for item in items]
+            if amounts and None not in amounts and sum(amounts) == total:
+                return items, text
+    if not geometry:
+        return [], ''
+    h, baseline, (_, top, right, bottom) = table_bounds(gray, page, geometry)
+    glyph = round(h)
+    left = max(0, geometry[0].x - 2 * glyph)
+    net_left = geometry[2].x - 3 * glyph
+    if right <= left or bottom <= top:
+        return [], ''
+    # Subtract local illumination, padding the filter so the edge of the
+    # column doesn't change the contrast of clipped characters.
+    radius = round(glyph * .42)
+    strip = gray.crop((left - radius, top - radius, right + radius, bottom + radius))
+    background = strip.filter(ImageFilter.BoxBlur(radius))
+    strip = ImageChops.subtract(strip, background, scale=.28, offset=255)
+    strip = ImageOps.crop(strip, radius)
+    path = work / 'contrast-table.png'
+    scans, raw = [], []
+    for scale, language in ((.75, 'rus+eng'), (.7, 'rus'), (.625, 'rus'), (1, 'rus')):
+        strip.resize((round(strip.width * scale), round(strip.height * scale))).save(path)
+        lines = read_lines(run([str(path), 'stdout', '-l', language, '--psm', '6', 'tsv']), left, top, scale)
+        # Price rows span both columns and often have taller boxes than the header.
+        scans.append(pair_rows(lines, baseline, bottom, glyph * 1.25, lambda line: net_expression(line, net_left)))
+        raw.append('\n'.join(line.text for line in lines))
+    # The cropped expression ends before the selling unit. Use the full page
+    # for explicit units instead of assuming that integer quantities are pieces.
+    unit_x = geometry[3].right
+    units = [(word.y + word.height / 2, unit) for line in page for word in line.words
+             if unit_x - glyph / 3 <= word.x < unit_x + 1.4 * glyph
+             and (unit := fold(word.text).strip('.,')) in ('кг', 'шт', 'г', 'л', 'мл')]
+    return consensus_table(scans, net_left, glyph, total, known_word, units), '\n\n'.join(raw)
+
+
+def layout_items(gray, page, work, run):
+    geometry = header_geometry(page)
+    if not geometry:
+        return [], ''
+    gross, discount, net, qty_header, last = geometry
+    h, baseline, (left, top, names_right, bottom) = table_bounds(gray, page, geometry)
     if names_right <= left or bottom <= top:
         return [], ''
     name_crop = work / 'name-column.png'

@@ -6,6 +6,7 @@
   import { api, android, native } from './api.js';
   import { rub as formatRub, normalize, localSearch, knownGoods, monthKey, moveMonth, monthLabel, percent, report, productHistory, newId, unitRate, packageKey } from './model.js';
   import GoodName from './GoodName.svelte';
+  import RecognitionQuality from './RecognitionQuality.svelte';
   import { localeFor, readLanguage, storeLanguage, translate, translateMessage, categoryName, unitName } from './i18n.js';
 
   const nav = [{id:'overview', title:'Overview', icon:LayoutDashboard}, {id:'receipts', title:'Receipts', icon:ReceiptText},
@@ -25,6 +26,7 @@
   });
   let page = $state('overview'), month = $state(monthKey(new Date())), receipts = $state([]), categories = $state(['Продукты','Дом','Здоровье','Другое']);
   let budgets = $state({}), online = $state(false), last = $state(''), connection = $state(false), server = $state(android.server());
+  let quality = $state(null);
   let configured = $state(Boolean(android.server()));
   let query = $state(''), remoteIds = $state(null), queue = $state([]), notice = $state(''), busy = $state(false), uploadInput;
   let selected = $state(null), showSettings = $state(false), detailBusy = $state(false), detailError = $state(''), productQuery = $state(''), product = $state(null);
@@ -126,7 +128,7 @@
   }
   const cacheKey = () => `ledger-v1:${native ? android.server() : location.origin}`;
   function apply(data) {
-    receipts = data.receipts; budgets = data.budgets; categories = data.categories;
+    receipts = data.receipts; budgets = data.budgets; categories = data.categories; quality = data.quality;
     if (markedKeys.length) markedKeys = markedKeys.filter(key => catalog.has(key));
   }
   async function restore() {
@@ -199,7 +201,7 @@
   }
 
   function openReceipt(r) {
-    selected = {...r, items:r.items.map(i => ({...i}))};
+    selected = {...r, items:r.items.map(i => ({...i})), applied:{}, originals:{}};
     const opened = selected;
     detailError = '';
     if (online) api(`/api/receipt?id=${r.id}`).then(detail => {
@@ -207,12 +209,41 @@
         selected.raw = detail.raw;
         selected.suggestions = detail.suggestions || {};
         selected.suggestionShop = detail.shop;
+        selected.recognition = detail.recognition || {};
+        selected.originals = Object.fromEntries((detail.items || []).filter(i => i.ocr_id).map(i => [i.ocr_id, i]));
+        for (const item of selected.items) {
+          const original = selected.originals[item.ocr_id];
+          const hint = suggestionFor(item);
+          // A slow detail request must not replace edits already in progress.
+          if (!detailBusy && hint && selected.recognition[item.ocr_id]?.prefill && original &&
+              original.name === item.name && original.category === item.category && original.unit_price === item.unit_price) {
+            applyHint(item, hint);
+          }
+        }
       }
     }).catch(() => {});
   }
+  function sameContext(item) {
+    const original = selected.originals[item.ocr_id];
+    return selected.shop === selected.suggestionShop && original && original.unit === item.unit &&
+      packageKey(original.package_size) === packageKey(item.package_size);
+  }
   function suggestionFor(item) {
-    const entry = selected.shop === selected.suggestionShop && selected.suggestions?.[item.ocr_id];
+    const entry = sameContext(item) && selected.suggestions?.[item.ocr_id];
     return entry && (entry.name !== item.name || entry.category !== item.category) ? entry : null;
+  }
+  function applyHint(item, hint) {
+    selected.applied[item.ocr_id] = {name:item.name, category:item.category};
+    item.name = hint.name;
+    item.category = hint.category;
+  }
+  function undoHint(item) {
+    const before = selected.applied[item.ocr_id];
+    if (!before) return;
+    const hint = selected.suggestions[item.ocr_id];
+    if (item.name === hint.name) item.name = before.name;
+    if (item.category === hint.category) item.category = before.category;
+    delete selected.applied[item.ocr_id];
   }
   function applySuggestion(item, suggestion) {
     if (item.name !== suggestion.name && item.package_size === null) delete item.package_size;
@@ -220,6 +251,7 @@
     item.category = suggestion.category;
   }
   function changePackage(item, amount, unit) {
+    undoHint(item);
     item.measure_unit = unit;
     item.package_size = Number.isFinite(amount) && amount > 0 ? {amount, unit} : null;
     delete item.package_warning;
@@ -270,8 +302,8 @@
     if (action === 'delete' && !deletion?.open) return;
     detailBusy = true; detailError = '';
     try {
-      const {id, shop, purchased, total, items} = $state.snapshot(selected);
-      await api(`/api/change?id=${id}`, action === 'approve' ? {action, shop, purchased, total, items} : {action});
+      const {id, shop, purchased, total, items, suggestions} = $state.snapshot(selected);
+      await api(`/api/change?id=${id}`, action === 'approve' ? {action, shop, purchased, total, items, suggestions} : {action});
       selected = null; await refresh(); tell(action === 'approve' ? 'Receipt saved' : action === 'delete' ? 'Receipt deleted' : 'Receipt queued for OCR again');
     } catch (e) { detailError = e.message; void refresh(); }
     finally {detailBusy = false;}
@@ -288,7 +320,7 @@
     const error = android.configure(server.trim());
     if (error) return tell(error);
     server = android.server(); configured = Boolean(server); showSettings = false; generation++; online = false;
-    receipts = []; budgets = {}; last = ''; selected = null; product = null; markedKeys = [];
+    receipts = []; budgets = {}; quality = null; last = ''; selected = null; product = null; markedKeys = [];
     void restore(); void refresh();
   }
   const dateLabel = (d) => d ? new Date(d).toLocaleDateString(locale, {day:'numeric', month:'short', year:'numeric'}) : t('Date not detected');
@@ -378,6 +410,7 @@
         {#each Object.entries(stats.byShop).sort((a,b) => b[1]-a[1]).slice(0,5) as [shop, total]}<div class="shop-row"><span>{shop}</span><strong>{rub(total)}</strong></div>{:else}<div class="empty compact"><ShoppingBasket size={23}/><p>{t('Stores from your receipts will appear here.')}</p></div>{/each}</article></section>
   {:else if page === 'receipts'}
     <section class="heading"><div><div class="eyebrow"><span></span> {t('JOURNAL')}</div><h1>{t('Receipts')}<span>.</span></h1><p>{t('Photos, OCR results, and purchase history.')}</p></div></section>
+    {#if quality}<RecognitionQuality {quality} {t} {locale}/>{/if}
     {#if queue.length}<section class="card queue"><h2>{t('Phone upload queue')}</h2>
       {#each queue as item (item.id)}<div class="receipt-row"><span class="row-icon"><Camera size={18}/></span><div class="row-text"><strong>{t('Receipt photo')}</strong><small>{message(item.state === 'uploading' ? 'Uploading photo…' : item.state === 'retry' ? 'Checking upload status' : item.state === 'failed' ? (item.error || 'Upload failed') : 'Waiting for a connection')}</small></div>
       {#if item.state === 'failed'}<button class="secondary" onclick={() => {android.retry(item.id); queue = android.queue();}}>{t('Retry')}</button>{/if}
@@ -500,17 +533,28 @@
     </div>
       <form class="review-form" aria-label={t('Recognized receipt data')} onsubmit={(e) => {e.preventDefault(); modify('approve');}}>
         {#if selected.error}<p class="error">{message(selected.error)}</p>{/if}
-        <fieldset disabled={!online || detailBusy}><div class="fields"><label>{t('Store')}<input bind:value={selected.shop} required maxlength="160"/></label><label>{t('Date and time')}<input type="datetime-local" bind:value={selected.purchased} required/></label><label>{t('Total, ₽')}<input type="number" min="0" step="0.01" required value={rubValue(selected.total)} oninput={(e) => selected.total = asMoney(e)}/></label></div>
+        <fieldset disabled={!online || detailBusy}><div class="fields"><label>{t('Store')}<input bind:value={selected.shop} oninput={() => selected.items.forEach(undoHint)} required maxlength="160"/></label><label>{t('Date and time')}<input type="datetime-local" bind:value={selected.purchased} required/></label><label>{t('Total, ₽')}<input type="number" min="0" step="0.01" required value={rubValue(selected.total)} oninput={(e) => selected.total = asMoney(e)}/></label></div>
           <div class="item-heading"><h3>{t('Line items')}</h3><button type="button" class="text-button" onclick={() => selected.items.push({name:'',quantity:'1',unit:'шт',unit_price:0,total:0,category:'Другое'})}><Plus size={16}/> {t('Add item')}</button></div>
           {#each selected.items as item, i}
             {@const suggested = suggestionFor(item)}
+            {@const match = sameContext(item) && selected.recognition?.[item.ocr_id]}
+            {@const before = selected.applied[item.ocr_id]}
             {@const rate = unitRate(item)}
             <div class="item" class:needs-review={Boolean(item.ocr_warning || item.package_warning)}><div class="item-title">
               <GoodName bind:name={item.name} {goods} shop={selected.shop} label={t('Item {n}', {n:i+1})}
                 heading={t('Previously purchased')} {category} choose={(good) => applySuggestion(item, good)}/>
               <button type="button" class="icon" aria-label={t('Remove item {n}', {n:i+1})} onclick={() => selected.items.splice(i,1)}><Trash2 size={16}/></button></div>
-            {#if online && suggested}<div class="correction-suggestion"><div><small>{t(suggested.kind === 'exact' ? 'From previous receipts at this store' : 'Similar item — check the photo')}</small><strong>{suggested.name}</strong><span>{category(suggested.category)}</span></div><button class="secondary" type="button" onclick={() => applySuggestion(item,suggested)}>{t('Apply')}</button></div>{/if}
-            <div class="item-fields"><label>{t('Qty')}<input bind:value={item.quantity} inputmode="decimal" required/></label><label>{t('Unit')}<input bind:value={item.unit} maxlength="16"/></label><label>{t('Price, ₽')}<input type="number" min="0" step="0.01" value={rubValue(item.unit_price)} oninput={(e) => item.unit_price = asMoney(e)} required/></label><label>{t('Amount, ₽')}<input type="number" min="0" step="0.01" value={rubValue(item.total)} oninput={(e) => item.total = asMoney(e)} required/></label><label>{t('Category')}<select bind:value={item.category}>{#each categories as c}<option value={c}>{category(c)}</option>{/each}</select></label></div>
+            {#if online && (suggested || before)}
+              <div class="correction-suggestion"><div>
+                <small>{t(before ? 'Filled from history · previous value' : suggested.kind === 'exact' ? 'From previous receipts at this store' : 'Similar item — check the photo')}</small>
+                <strong>{(before || suggested).name}</strong><span>{category((before || suggested).category)}</span>
+                {#if match}<small>{t('Match score: {score}/100 · Receipts: {n}', {score:match.confidence, n:match.reviews})}</small>{/if}
+              </div><button class="secondary" type="button" onclick={() => before ? undoHint(item) : applyHint(item,suggested)}>{t(before ? 'Undo' : 'Apply')}</button></div>
+            {/if}
+            <div class="item-fields"><label>{t('Qty')}<input bind:value={item.quantity} inputmode="decimal" required/></label><label>{t('Unit')}<input bind:value={item.unit} oninput={() => undoHint(item)} maxlength="16"/></label><label>{t('Price, ₽')}<input type="number" min="0" step="0.01" value={rubValue(item.unit_price)} oninput={(e) => item.unit_price = asMoney(e)} required/></label><label>{t('Amount, ₽')}<input type="number" min="0" step="0.01" value={rubValue(item.total)} oninput={(e) => item.total = asMoney(e)} required/></label><label>{t('Category')}<select bind:value={item.category}>{#each categories as c}<option value={c}>{category(c)}</option>{/each}</select></label></div>
+            {#if match?.unusual_price && item.unit_price === selected.originals[item.ocr_id].unit_price}
+              <p class="error">{t('Check the price against the photo. Recent median: {price}.', {price:rub(match.typical_price)})}</p>
+            {/if}
             <div class="package-fields"><label>{t('Pack size')}<input type="number" min="1" max="100000" step="1" inputmode="numeric" value={item.package_size?.amount ?? ''} oninput={(e) => changePackage(item,e.currentTarget.valueAsNumber,item.package_size?.unit || item.measure_unit || 'г')}/></label><label>{t('Pack unit')}<select value={item.package_size?.unit || item.measure_unit || 'г'} onchange={(e) => changePackage(item,item.package_size?.amount,e.currentTarget.value)}><option value="г">{unit('г')}</option><option value="мл">{unit('мл')}</option></select></label>{#if rate}<small>{rub(rate.price)} / {unit(rate.unit)}</small>{/if}</div>
             {#if item.ocr_warning}<p class="error">{message(item.ocr_warning)}</p>{/if}
             {#if item.package_warning}<p class="error">{message(item.package_warning)}</p>{/if}

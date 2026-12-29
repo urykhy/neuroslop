@@ -71,13 +71,19 @@ tasks:
       - .dev/browser/node_modules/.bin/playwright install chromium
 
   test:browser:
-    desc: Check receipt deletion and product merging in Chromium using isolated sample data
+    desc: Check receipt review, recognition quality, deletion and product merging in Chromium using isolated sample data
     deps: [build:ui]
     preconditions:
       - sh: test -x .dev/browser/node_modules/.bin/playwright
         msg: Run task browser:setup first.
     cmds:
       - node tests/delete.mjs
+      - node tests/recognition.mjs
+
+  ocr:compare:
+    desc: Replay OCR on a stopped ledger copy (-- --data PATH [--baseline FILE]); print JSON only
+    cmds:
+      - uv run --locked python compare_ocr.py {{.CLI_ARGS}}
 
   test:ocr-browser:
     desc: Edit and approve the uploaded sample on a disposable TEST_URL server
