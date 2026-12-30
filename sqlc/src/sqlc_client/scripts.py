@@ -66,11 +66,24 @@ def statements(text: str, engine: str, *, backslash_escapes: Callable[[], bool] 
             continue
         if char == "\\" and start is None:
             end = end_of_line()
-            yield Statement(text[i:end].rstrip(), line)
+            command = text[i:end].rstrip()
+            command_line = line
+            if command.split(maxsplit=1)[0].lower() == r"\import":
+                # Require explicit continuation: a following SELECT may be an
+                # independent query, not part of this import.
+                while command.endswith("\\"):
+                    if end == len(text):
+                        raise ParseError(line, "incomplete import continuation")
+                    advance(end + 1)
+                    end = end_of_line()
+                    if not text[i:end].strip():
+                        raise ParseError(line, "empty import continuation")
+                    command = command[:-1] + "\n" + text[i:end].rstrip()
+            yield Statement(command, command_line)
             advance(end)
             continue
         if (pair == "--" and (engine != "mysql" or not text[i + 2:i + 3].strip())) or (
-            char == "#" and engine == "mysql"
+            char == "#" and engine in ("mysql", "clickhouse")
         ):
             advance(end_of_line())
             continue
@@ -103,7 +116,7 @@ def statements(text: str, engine: str, *, backslash_escapes: Callable[[], bool] 
         first = start is None
         if first:
             start, start_line = i, line
-        dollar = DOLLAR.match(text, i) if engine == "postgres" and char == "$" else None
+        dollar = DOLLAR.match(text, i) if engine in ("postgres", "clickhouse") and char == "$" else None
         if dollar:
             close = text.find(dollar[0], dollar.end())
             if close == -1:
@@ -130,9 +143,10 @@ def statements(text: str, engine: str, *, backslash_escapes: Callable[[], bool] 
             escape = True
         elif char in "'\"`" or (char == "[" and engine == "sqlite"):
             # The caller can consult live server parameters after a preceding SET.
-            escapes_enabled = backslash_escapes() if backslash_escapes else engine == "mysql"
+            escapes_enabled = backslash_escapes() if backslash_escapes else engine in ("mysql", "clickhouse")
             escape = escapes_enabled and (
                 (engine == "mysql" and char in "'\"")
+                or engine == "clickhouse"
                 or (engine == "postgres" and char == "'")
             )
         else:

@@ -62,5 +62,5 @@ def test_no_arguments_works_without_configured_connections(tmp_path, monkeypatch
     monkeypatch.delenv("PGSERVICEFILE", raising=False)
     monkeypatch.delenv("PGSYSCONFDIR", raising=False)
     result = run()
-    assert result.returncode == 0 and result.stdout.count("(none configured)") == 2
+    assert result.returncode == 0 and result.stdout.count("(none configured)") == 3
     assert run("--source", "report.sql").returncode == 1  # Execution still needs a target.

@@ -1,6 +1,7 @@
 """Optional live tests; point each DSN at an isolated test database."""
 
 import csv
+import gzip
 import json
 import os
 import signal
@@ -20,6 +21,51 @@ from sqlc_client.targets import mysql_uri, resolve
 from .test_cli import run, terminal
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.parametrize(("variable", "types"), [
+    ("SQLC_TEST_PG_DSN", "id INT, note TEXT"),
+    ("SQLC_TEST_MYSQL_URI", "id INT, note TEXT"),
+    ("SQLC_TEST_CLICKHOUSE_URI", "id UInt64, note Nullable(String)"),
+])
+def test_local_csv_transfer_in_current_session(tmp_path, variable, types):
+    if not (dsn := os.environ.get(variable)):
+        pytest.skip(f"set {variable} to a disposable database URI")
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output.jsonl"
+    source.write_text('note,id\n"one,two",1\n,2\n')
+    result = run(dsn, sql=rf'''
+        CREATE TEMPORARY TABLE local_transfer ({types});
+        \import local_transfer FROM '{source}'
+        \import local_transfer FROM '{source}' SELECT upper(input.note) AS note, 3 AS id FROM input WHERE input.id = '1'
+        \export (SELECT id, note FROM local_transfer ORDER BY id) TO '{output}'
+    ''')
+    assert result.returncode == 0, result.stderr
+    assert [json.loads(line) for line in output.read_text().splitlines()] == [
+        {"id": 1, "note": "one,two"}, {"id": 2, "note": None}, {"id": 3, "note": "ONE,TWO"},
+    ]
+
+
+@pytest.mark.parametrize(("suffix", "body"), [
+    ("csv", 'raw,n\n"a,b",1\n,2\n"",3\n'),
+    ("tsv", 'raw\tn\n"a,b"\t1\n\t2\n""\t3\n'),
+    ("jsonl", '{"raw":"a,b","n":1}\n{"n":2,"raw":null}\n{"raw":"","n":3}'),
+])
+def test_clickhouse_streamed_transform(tmp_path, suffix, body):
+    if not (dsn := os.environ.get("SQLC_TEST_CLICKHOUSE_URI")):
+        pytest.skip("set SQLC_TEST_CLICKHOUSE_URI to a disposable database URI")
+    source = tmp_path / f"input.{suffix}.gz"
+    source.write_bytes(gzip.compress(body.encode()))
+    output = tmp_path / "output.jsonl"
+    result = run(dsn, sql=rf'''
+        CREATE TEMPORARY TABLE local_transfer (id UInt64, label Nullable(String));
+        \import local_transfer FROM '{source}' SELECT upper(raw) AS label, toUInt64(n) AS id FROM input
+        \export (SELECT * FROM local_transfer ORDER BY id) TO '{output}'
+    ''')
+    assert result.returncode == 0, result.stderr
+    assert [json.loads(line) for line in output.read_text().splitlines()] == [
+        {"id": 1, "label": "A,B"}, {"id": 2, "label": None}, {"id": 3, "label": ""},
+    ]
 
 
 @pytest.fixture

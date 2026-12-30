@@ -15,6 +15,7 @@ from psycopg import adapt, errors, generators, pq
 from pymysql.constants import SERVER_STATUS
 
 from . import metadata
+from .clickhouse import ClickHouse, ClickHouseStats
 from .errors import ClientError
 from .mysql_stats import MysqlStats
 from .postgres_stats import PostgresStats
@@ -53,6 +54,11 @@ class Database:
             self.name = self.conn.execute("PRAGMA database_list").fetchone()[2] or ":memory:"
             if target.location.endswith("?mode=rwc") and os.stat(self.name).st_size == 0:
                 self.conn.execute("PRAGMA user_version = 0")  # Materialize the SQLite header.
+        elif self.engine == "clickhouse":
+            self.conn = ClickHouse(**target.options)
+            self.name = self.conn.database
+            if stats:
+                self.statement_stats = ClickHouseStats()
         elif self.engine == "mysql":
             settings = target.options.copy()
             if "password" in settings:
@@ -86,6 +92,8 @@ class Database:
         self.name = self._mysql_database or self.conn.host
 
     def history_scope(self):
+        if self.engine == "clickhouse":
+            return ("clickhouse", str(self.conn.url), self.name, self.conn.user)
         if self.engine == "sqlite":
             return ("sqlite", self.name) if self.name != ":memory:" else None
         if self.engine == "postgres":
@@ -103,6 +111,8 @@ class Database:
 
     def relation_names(self, schema, prefix):
         """Fetch only matching names, from the current session's namespace."""
+        if self.engine == "clickhouse":
+            return self.conn.relation_names(schema, prefix)
         pattern = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
         if self.engine == "postgres":
             if self.transaction() == "failed tx":
@@ -145,6 +155,8 @@ class Database:
                 self.disconnected = True
 
     def transaction(self):
+        if self.engine == "clickhouse":
+            return ""
         if self.engine == "postgres":
             return {pq.TransactionStatus.INTRANS: "tx", pq.TransactionStatus.INERROR: "failed tx"}.get(
                 self.conn.info.transaction_status, ""
@@ -154,6 +166,8 @@ class Database:
         return "tx" if self.conn.in_transaction else ""
 
     def backslash_escapes(self):
+        if self.engine == "clickhouse":
+            return True
         if self.engine == "postgres":
             return self.conn.info.parameter_status("standard_conforming_strings") == "off"
         if self.engine == "mysql":
@@ -161,7 +175,16 @@ class Database:
         return False
 
     def results(self, sql: str):
-        if self.engine == "postgres":
+        if self.engine == "clickhouse":
+            with self.conn.query(sql, self.statement_stats) as (columns, rows):
+                if columns:
+                    ddl = len(columns) == 1 and re.match(r"\s*SHOW\s+CREATE\b", sql, re.IGNORECASE)
+                    yield Result(columns, rows, text_column=0 if ddl else None)
+                else:
+                    yield Result()
+            if re.match(r"\s*USE\b", sql, re.IGNORECASE):
+                self.name = self.conn.database = self.conn.current_database()
+        elif self.engine == "postgres":
             command = metadata.match(sql)
             if command:
                 yield from self._metadata(*command)

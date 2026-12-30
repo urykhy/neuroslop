@@ -8,12 +8,13 @@ from pygments.token import Name
 
 from .backends import DB_ERRORS
 from .display import safe_text
+from .errors import ClientError
 from .scripts import ParseError, statements
 
 WORD = r"[^\W\d][\w$]*"
 SIMPLE_NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*\Z")
 CLAUSE = r"FROM|JOIN|UPDATE|INTO|TABLE|DESCRIBE|DESC|TRUNCATE"
-LEXERS = {"mysql": MySqlLexer, "postgres": PostgresLexer, "sqlite": SqlLexer}
+LEXERS = {"mysql": MySqlLexer, "postgres": PostgresLexer, "sqlite": SqlLexer, "clickhouse": SqlLexer}
 
 
 def relation_pattern(quote):
@@ -32,7 +33,7 @@ PATTERNS = {'"': relation_pattern('"'), '`': relation_pattern('`')}
 class RelationCompleter(Completer):
     def __init__(self, db):
         self.db = db
-        self.quote = "`" if db.engine == "mysql" else '"'
+        self.quote = "`" if db.engine in ("mysql", "clickhouse") else '"'
         self.lexer = LEXERS[db.engine]()
 
     def get_completions(self, document, complete_event):
@@ -55,7 +56,7 @@ class RelationCompleter(Completer):
         prefix = raw[1:].replace(quote * 2, quote) if raw.startswith(quote) else raw
         try:
             names = self.db.relation_names(schema, prefix)
-        except DB_ERRORS:
+        except (ClientError, *DB_ERRORS):
             return  # Completion is optional; failed catalog lookups should not break the editor.
         for name in names:
             if name == safe_text(name):

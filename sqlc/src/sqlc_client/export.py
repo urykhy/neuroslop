@@ -1,10 +1,11 @@
 """Write in the destination directory and publish atomically without overwriting."""
 
 import csv
+import gzip
 import json
 import os
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, time
 from pathlib import Path
 
@@ -20,11 +21,12 @@ def encode(value):
 
 
 class Export:
-    def __init__(self, file, format):
+    def __init__(self, file, format, *, quote_nonnull=False):
         self.file = file
         self.format = format
         self.used = False
         self.count = 0
+        self.quote_nonnull = quote_nonnull
 
     def write(self, columns, rows):
         if self.used:
@@ -42,15 +44,21 @@ class Export:
                 print(line, file=self.file)
                 self.count += 1
         else:
-            writer = csv.writer(self.file, delimiter="\t" if self.format == "tsv" else ",")
+            delimiter = "\t" if self.format == "tsv" else ","
+            writer = csv.writer(self.file, delimiter=delimiter)
             writer.writerow(columns)
+            if self.quote_nonnull:
+                writer = csv.writer(self.file, delimiter=delimiter, quoting=csv.QUOTE_NOTNULL)
             for row in rows:
-                writer.writerow(encode(value) if isinstance(value, bytes) else value for value in row)
+                if self.quote_nonnull and len(row) == 1 and row[0] is None:
+                    self.file.write("\r\n")
+                else:
+                    writer.writerow(encode(value) if isinstance(value, bytes) else value for value in row)
                 self.count += 1
 
 
 @contextmanager
-def export_to(path: Path, format: str | None):
+def export_to(path: Path, format: str | None, *, transfer=False):
     path = path.expanduser()
     if path.exists() or path.is_symlink():
         raise ClientError(f"refusing to overwrite {path}")
@@ -59,10 +67,12 @@ def export_to(path: Path, format: str | None):
     )
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent,
                                      prefix=".sqlc-", delete_on_close=False) as file:
-        export = Export(file, format)
-        yield export
-        if not export.used:
-            raise ClientError("--output requires exactly one result set; the script produced none")
+        compress = transfer and path.suffix.lower() == ".gz"
+        with (gzip.open(file.buffer, "wt", encoding="utf-8", newline="") if compress else nullcontext(file)) as output:
+            export = Export(output, format, quote_nonnull=transfer)
+            yield export
+            if not export.used:
+                raise ClientError("export requires exactly one result set; the script produced none")
         file.close()
         try:
             os.link(file.name, path)

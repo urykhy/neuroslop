@@ -229,6 +229,22 @@ def terminal(*args, state):
         os.close(master)
 
 
+def test_enter_before_semicolon_runs_terminated_sql(tmp_path):
+    with terminal(":memory:", state=tmp_path / "state") as (_, master, wait_for):
+        wait_for(b"sqlite::memory:>")
+        # Enter after SELECT inserts a newline; Left moves before the final semicolon.
+        os.write(master, b"SELECT\r456 AS x;\x1b[D\r")
+        wait_for("│ 456 │".encode())
+
+
+def test_enter_inside_unterminated_sql_inserts_newline(tmp_path):
+    with terminal(":memory:", state=tmp_path / "state") as (_, master, wait_for):
+        wait_for(b"sqlite::memory:>")
+        # Split before the last operand, then use Ctrl+E to finish the query.
+        os.write(master, b"SELECT 456 + 1\x1b[D\r\x05 AS x;\r")
+        wait_for("│ 457 │".encode())
+
+
 def test_terminal_multiline_and_interactive_source_failure(tmp_path):
     script = tmp_path / "broken.sql"
     script.write_text("SELECT * FROM missing;\nSELECT 'unreachable';\n")

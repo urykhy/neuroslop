@@ -79,6 +79,57 @@ def service_names() -> list[str]:
     return sorted(names)
 
 
+def clickhouse_services():
+    path = Path(os.environ.get("CLICKHOUSE_SERVICE_FILE", "~/.clickhouse_service.conf")).expanduser()
+    cfg = configparser.ConfigParser(interpolation=None)
+    try:
+        with path.open(encoding="utf-8-sig") as file:
+            cfg.read_file(file)
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError, configparser.Error):
+        raise ClientError(f"cannot read ClickHouse service file {path}") from None
+    return {name: dict(cfg[name]) for name in sorted(cfg.sections())}
+
+
+def clickhouse_target(value, options, services=None):
+    if services is not None:
+        if value not in services:
+            raise ClientError("unknown ClickHouse service; use --list-services or a clickhouse:// URI")
+        settings = services[value].copy()
+    elif value:
+        try:
+            url = urlsplit(value)
+            if not url.hostname or url.fragment or url.query:
+                raise ValueError
+            settings = {"host": url.hostname, "secure": str(url.scheme == "clickhouses")}
+            if url.port is not None:
+                settings["port"] = url.port
+            if url.username is not None:
+                settings["user"] = unquote(url.username)
+            if url.password is not None:
+                settings["password"] = unquote(url.password)
+            if url.path[1:]:
+                settings["database"] = unquote(url.path[1:])
+        except ValueError:
+            raise ClientError("invalid ClickHouse URI") from None
+    else:
+        settings = {}
+    settings.update(options)
+    if settings.keys() - {"host", "port", "database", "user", "password", "secure", "cluster"}:
+        raise ClientError("unsupported ClickHouse connection option")
+    try:
+        secure = configparser.ConfigParser.BOOLEAN_STATES[settings.pop("secure", "false").lower()]
+        port = int(settings.pop("port", 8443 if secure else 8123))
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except (KeyError, ValueError):
+        raise ClientError("invalid ClickHouse secure flag or port") from None
+    settings.setdefault("host", "localhost")
+    settings.setdefault("user", "default")
+    return Target("clickhouse", options=dict(settings, port=port, secure=secure))
+
+
 def postgres_target(location, options, *, create=False):
     if create or "unix_socket" in options:
         raise ClientError("--create and --socket do not apply to PostgreSQL; use --host for sockets")
@@ -149,18 +200,24 @@ def resolve(value: str | None, engine: str | None, config_path: Path, *,
             create: bool = False, overrides: dict | None = None, service: str | None = None) -> Target:
     options = {k: v for k, v in (overrides or {}).items() if v is not None}
     if service is not None:
+        if engine == "clickhouse" and value is None and not create:
+            return clickhouse_target(service, options, clickhouse_services())
         if not service.strip() or value is not None or engine not in (None, "postgres"):
             raise ClientError("use --service NAME without a positional target or a conflicting --engine")
         return postgres_target("", {"service": service, **options}, create=create)
     scheme = re.match(r"^([a-z][a-z0-9+.-]*)://", value or "", re.IGNORECASE)
     if scheme:
-        inferred = {"mysql": "mysql", "postgres": "postgres", "postgresql": "postgres"}.get(
-            scheme[1].lower()
-        )
+        inferred = {"mysql": "mysql", "postgres": "postgres", "postgresql": "postgres",
+                    "clickhouse": "clickhouse", "clickhouses": "clickhouse"}.get(scheme[1].lower())
         if inferred is None or engine not in (None, inferred):
             raise ClientError("unsupported target URI scheme or conflicting --engine")
         engine = inferred
         value = scheme[1].lower() + value[scheme.end(1):]
+
+    if engine == "clickhouse":
+        if create:
+            raise ClientError("--create is only for SQLite")
+        return clickhouse_target(value, options, clickhouse_services() if value and not scheme else None)
 
     if engine == "postgres":
         if value and not scheme:
@@ -179,14 +236,16 @@ def resolve(value: str | None, engine: str | None, config_path: Path, *,
         if not scheme and value is not None and value in profile_names(cfg):
             profile = value
 
-    if engine is None and bare and not create and value in service_names():
-        if profile is not None or Path(value).exists():
-            raise ClientError(f"ambiguous target {value!r} matches a PostgreSQL service and another target; "
-                              "use --service NAME, --engine mysql NAME, or an explicit SQLite path")
-        return postgres_target("", {"service": value, **options})
-
-    if profile is not None and engine is None and Path(value).exists():
-        raise ClientError(f"ambiguous target {value!r}; use ./{value} or --engine mysql")
+    if engine is None and bare and not create:
+        postgres = value in service_names()
+        services = clickhouse_services()
+        if sum((profile is not None, postgres, value in services, Path(value).exists())) > 1:
+            raise ClientError(f"ambiguous target {value!r}; use --service NAME, --engine mysql NAME, "
+                              "--engine clickhouse NAME, or an explicit SQLite path")
+        if postgres:
+            return postgres_target("", {"service": value, **options})
+        if value in services:
+            return clickhouse_target(value, options, services)
 
     if engine == "mysql" or profile is not None:
         if create:
@@ -207,7 +266,7 @@ def resolve(value: str | None, engine: str | None, config_path: Path, *,
         return Target("mysql", options=settings)
 
     if value is None:
-        raise ClientError("specify a target (SQLite path, database URI, MySQL profile, or PostgreSQL service); see --help")
+        raise ClientError("specify a target (SQLite path, database URI, MySQL profile, or service); see --help")
     if options:
         raise ClientError("network connection options do not apply to SQLite")
     if value == ":memory:":

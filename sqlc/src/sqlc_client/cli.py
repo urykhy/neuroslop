@@ -2,10 +2,13 @@
 
 import argparse
 import os
+import re
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
+import textwrap
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -15,22 +18,31 @@ from time import perf_counter
 from urllib.parse import unquote, urlsplit
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.application import get_app, run_in_terminal
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import DummyHistory, InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
-from pygments.lexers.sql import MySqlLexer, PostgresLexer, SqlLexer
+from wcwidth import wcswidth
 
 from .backends import DB_ERRORS, Database
-from .completion import RelationCompleter
+from .completion import LEXERS, RelationCompleter
 from .display import clip, preview_cells, safe_text, table_lines
 from .errors import ClientError, ScriptError
 from .export import export_to
 from .history import SENSITIVE, DatabaseHistory, history_path
 from .scripts import ready_to_run, statements
 from .sql_lexer import SemanticSqlLexer
-from .targets import mysql_defaults, profile_names, read_profiles, resolve, service_names
+from .targets import (
+    clickhouse_services,
+    mysql_defaults,
+    profile_names,
+    read_profiles,
+    resolve,
+    service_names,
+)
 from .theme import DEFAULT_THEME, Palette, Theme, color_depth
+from .transfer import import_file, parse_command
 
 USER_ERRORS = (ClientError, OSError, UnicodeError, subprocess.SubprocessError, *DB_ERRORS)
 HELP = r"""Enter: run SQL ending in ;, otherwise newline. Alt+Enter: run without ;.
@@ -39,6 +51,10 @@ Ctrl+C: cancel    Ctrl+D: exit empty prompt
 \help             Show this help
 \quit             Exit sqlc
 \source FILE      Run a SQL script; exit sqlc on the first error
+\import TABLE FROM FILE        Append local CSV, TSV or JSON Lines rows (.gz supported)
+\import TABLE FROM FILE SELECT ... FROM input   Transform text fields with SQL; alias destination columns
+\export TABLE TO FILE          Export all rows without overwriting
+\export (SELECT ...) TO FILE   Export a query result
 
 PostgreSQL: SHOW TABLES, SHOW VIEWS, SHOW SCHEMAS, SHOW DATABASES,
 DESCRIBE [schema.]table, SHOW CREATE TABLE [schema.]table
@@ -56,17 +72,17 @@ def at_least(minimum):
 
 def parser():
     cli = argparse.ArgumentParser(
-        prog="sqlc", description="Query a SQLite file, MySQL profile, PostgreSQL service or database URI.",
+        prog="sqlc", allow_abbrev=False, description="Query SQLite, MySQL, PostgreSQL or ClickHouse.",
         epilog="Examples: sqlc ./app.db | sqlc nextcloud | sqlc postgresql:///analytics",
     )
-    cli.add_argument("target", nargs="?", help="SQLite path, MySQL profile, PostgreSQL service or database URI")
+    cli.add_argument("target", nargs="?", help="SQLite path, MySQL profile, PostgreSQL/ClickHouse service or database URI")
     cli.add_argument("--version", action="version", version=f"%(prog)s {version('sqlc-client')}")
-    cli.add_argument("--engine", choices=("sqlite", "mysql", "postgres"))
+    cli.add_argument("--engine", choices=("sqlite", "mysql", "postgres", "clickhouse"))
     cli.add_argument("--create", action="store_true", help="allow creating a SQLite file")
     cli.add_argument("--my-cnf", type=Path, default=Path("~/.my.cnf"), help="MySQL option file")
     cli.add_argument("--list-profiles", action="store_true", help="list MySQL profiles with a configured host")
-    cli.add_argument("--service", metavar="NAME", help="connect using a named PostgreSQL service")
-    cli.add_argument("--list-services", action="store_true", help="list discovered PostgreSQL service names")
+    cli.add_argument("--service", metavar="NAME", help="named PostgreSQL service (or use --engine clickhouse)")
+    cli.add_argument("--list-services", action="store_true", help="list PostgreSQL and ClickHouse service names")
     cli.add_argument("--host")
     cli.add_argument("--port", type=at_least(1))
     cli.add_argument("--user")
@@ -86,7 +102,7 @@ def parser():
     cli.add_argument("--color-depth", choices=("auto", "ansi", "truecolor"), default="auto")
     cli.add_argument("--theme", type=Path, metavar="FILE", help="TOML overrides for semantic colors")
     cli.add_argument("--no-history", action="store_true", help="do not load or record interactive history")
-    cli.add_argument("--stats", action="store_true", help="report MySQL or PostgreSQL statement statistics")
+    cli.add_argument("--stats", action="store_true", help="report MySQL, PostgreSQL or ClickHouse statement statistics")
     return cli
 
 
@@ -101,6 +117,75 @@ class QuerySummary:
         progress(palette, self.message, timing, success=self.success)
 
 
+def stats_row(label, number, details, width):
+    # The first row is already on screen when the second arrives. Use the same
+    # column stops for both, but don't add padding that would force a wrap.
+    tag = f"[{label:<6} #{number}]"
+    cells = details.split(" │ ")
+    padded = cells.copy()
+    for i, size in enumerate((13, 16, 34, 36)[:len(cells) - 1]):
+        padded[i] = cells[i].ljust(size)
+    row = " │ ".join([tag, *padded])
+    return row if len(row) + 2 <= width else " │ ".join([tag, *cells])
+
+
+def editor_prompt(prompt, slots, width):
+    # Keep the reserved rows inside the editor's layout. A redraw can fill
+    # them without scrolling or touching the current input buffer.
+    fragments = FormattedText()
+    if slots:
+        for line in slots.values():
+            tag, end, metrics = textwrap.fill(line, max(1, width)).partition("]")
+            fragments.append(("class:fg.primary", tag + end))
+            fragments.append(("class:ui.muted", metrics + "\n"))
+        fragments.append(("", "\n"))  # Separate results from the input.
+    fragments.append(("class:ui.header", prompt))
+    return fragments
+
+
+class ProfileRows:
+    """Remember where completed prompts left their blank statistics rows."""
+
+    def __init__(self, size):
+        self.size = size
+        self.row = 0
+        self.anchors = {}
+        self.current = None
+
+    def begin_prompt(self, pending):
+        # A query gets a new slot only once. Older queries already have a
+        # reserved line in the transcript, not under the most recent result.
+        self.anchors = {k: v for k, v in self.anchors.items() if k in pending}
+        number, self.current = self.current, None
+        return {number: ""} if number in pending else {}
+
+    def advance(self, line):
+        if self.anchors:
+            plain = re.sub(r"\033\[[0-9;]*m", "", line)
+            cells = wcswidth(plain)
+            if cells < 0 or (cells > self.size.columns and cells != len(plain)):
+                # Do not guess where a wide character wrapped at the margin.
+                self.anchors.clear()
+            else:
+                self.row += max(1, (cells + self.size.columns - 1) // self.size.columns)
+                if self.row - max(self.anchors.values()) >= self.size.rows:
+                    self.anchors.clear()
+
+    def submitted(self, slots, height):
+        if slots:
+            number, line = next(iter(slots.items()))
+            if not line:
+                self.anchors[number] = self.row
+            self.row += max(1, len(textwrap.wrap(line, self.size.columns))) + 1
+        self.row += height
+
+    def offset(self, number, width, available):
+        anchor = self.anchors.pop(number, None)
+        if anchor is not None and width == self.size.columns and 0 < self.row - anchor <= available:
+            return self.row - anchor
+        return None
+
+
 class Runner:
     def __init__(self, db, options, palette, diagnostics, secrets=()):
         self.db = db
@@ -112,6 +197,12 @@ class Runner:
         self.histories = {}
         self.last_stats_warning = None
         self.in_editor = False
+        self.profile_rows = None
+
+    def result_line(self, line):
+        if self.profile_rows:
+            self.profile_rows.advance(line)
+        print(line)
 
     def history(self, scope):
         if scope not in self.histories:
@@ -133,6 +224,12 @@ class Runner:
 
     def run(self, sql, export):
         stats = self.db.statement_stats
+        rows = self.profile_rows
+        if rows and rows.current is not None:
+            # Multiple statements submitted together have no prompt between them.
+            rows.submitted({rows.current: ""}, 0)
+            rows.current = None
+            status("\n")
         if stats is not None:
             stats.prepare(sql)
         started = perf_counter()
@@ -158,16 +255,30 @@ class Runner:
                 if stats is None and pending is not None:
                     pending.show(self.diagnostics)
                     pending = None
-        details = ""
-        if stats is not None and stats.result is not None:
-            details = stats.result.summary()
         if pending is not None:
-            pending.show(self.diagnostics, details)
+            if self.in_editor and self.db.engine == "clickhouse" and stats is not None:
+                fields = [pending.message, pending.timing]
+                if stats.result is not None:
+                    fields.append(stats.result.summary(table=True))
+                number = stats.track()
+                row = stats_row("query", number, " │ ".join(fields), shutil.get_terminal_size().columns)
+                if rows:
+                    rows.advance("  " + row)
+                    rows.current = number
+                marker = "" if pending.success else "  "
+                tag, metrics = row.split(" │ ", 1)
+                progress(self.diagnostics, marker + tag, "│ " + metrics, success=pending.success)
+            else:
+                details = stats.result.summary() if stats is not None and stats.result is not None else ""
+                pending.show(self.diagnostics, details)
         if stats is not None:
             if stats.warning and stats.warning != self.last_stats_warning:
-                progress(self.diagnostics, f"{stats.label} stats unavailable: {stats.warning}.")
+                message = f"{stats.label} stats unavailable: {stats.warning}."
+                if rows:
+                    rows.advance(message)
+                progress(self.diagnostics, message)
             self.last_stats_warning = stats.warning
-        if self.in_editor:
+        if self.in_editor and not (self.db.engine == "clickhouse" and stats is not None and stats.pending):
             status("")
 
     def preview(self, result, started, *, deferred=False):
@@ -184,16 +295,19 @@ class Runner:
             else:
                 # Preserve plan and DDL lines, but never pass terminal control codes through.
                 for line in row[result.text_column].split("\n"):
-                    print(self.palette.paint("fg.primary", safe_text(line)))
+                    self.result_line(self.palette.paint("fg.primary", safe_text(line)))
             formatting += perf_counter() - before
         truncated = next(result.rows, None) is not None
         elapsed = perf_counter() - started - formatting
         if result.text_column is None:
             headers = tuple(clip(name, width) for name in result.columns[:opts.max_columns])
             for line in table_lines(headers, rows, self.palette):
-                print(line)
+                self.result_line(line)
         if result.text_column is None and len(result.columns) > opts.max_columns:
-            progress(self.diagnostics, f"Showing first {opts.max_columns:,} of {len(result.columns):,} columns.")
+            message = f"Showing first {opts.max_columns:,} of {len(result.columns):,} columns."
+            if self.profile_rows:
+                self.profile_rows.advance(message)
+            progress(self.diagnostics, message)
         if truncated:
             label = "preview" if deferred else "preview; discarding unread rows"
             return QuerySummary(f"Showing first {opts.max_rows:,} rows; more rows available.",
@@ -237,9 +351,30 @@ class Runner:
                     if len(args) != 2:
                         raise ClientError(r"usage: \source FILE")
                     self.script(Path(args[1]), export)
+                elif command in (r"\import", r"\export"):
+                    if export is not None:
+                        raise ClientError(f"cannot combine {command} with --output")
+                    base = self.sources[-1].parent if self.sources else Path.cwd()
+                    target, path, fmt, transform = parse_command(sql, self.db, base)
+                    started = perf_counter()
+                    if command == r"\import":
+                        count = import_file(self.db, target, path, fmt, transform)
+                        action = "Processed" if transform else "Imported"
+                    else:
+                        with export_to(path, fmt, transfer=True) as output:
+                            self.run(target, output)
+                        count = output.count
+                        action = "Exported"
+                    if self.profile_rows:
+                        self.profile_rows.anchors.clear()
+                    unit = "input row(s)" if transform else "row(s)"
+                    progress(self.diagnostics, f"{action} {count:,} {unit}.",
+                             f"Elapsed: {perf_counter() - started:.3f}s.", success=True)
                 elif label is None and sql.lower() in (r"\quit", r"\q"):
                     return False
                 elif label is None and sql.lower() in (r"\help", r"\?"):
+                    if self.profile_rows:
+                        self.profile_rows.anchors.clear()
                     print(self.palette.paint("fg.primary", HELP))
                 elif sql.startswith("\\") and not (
                     self.db.engine == "postgres" and command in {r"\dt", r"\dv", r"\dn", r"\l", r"\d"}
@@ -264,14 +399,65 @@ class Runner:
         self.in_editor = True
         self.db.track_database()
         keys = KeyBindings()
+        stats = self.db.statement_stats if self.db.engine == "clickhouse" else None
+        shared_terminal = stats is not None and sys.stderr.isatty() and sys.stdout.isatty() and (
+            os.path.samestat(os.fstat(sys.stdout.fileno()), os.fstat(sys.stderr.fileno()))
+        )
+
+        def render_prompt():
+            size = get_app().output.get_size()
+            if self.profile_rows and size != self.profile_rows.size:
+                self.profile_rows.anchors.clear()
+            return editor_prompt(prompt, slots, size.columns)
+
+        async def show_profile(number, details, *, remote):
+            label = "remote" if remote else "stats"
+            line = "  " + stats_row(label, number, details, get_app().output.get_size().columns)
+            if number in slots:
+                slots[number] = line
+                get_app().invalidate()
+            else:
+                tag, end, metrics = line.partition("]")
+                text = self.diagnostics.paint("fg.primary", tag + end) + self.diagnostics.paint("ui.muted", metrics)
+                if not self.profile_rows:
+                    await run_in_terminal(lambda: status(text))
+                    return
+                app = get_app()
+                size = app.output.get_size()
+                screen = app.renderer.last_rendered_screen
+                if not screen or len(line) > size.columns:
+                    return
+                available = size.rows - screen.height
+                if app.renderer.height_is_known:
+                    available = min(available, app.renderer.rows_above_layout)
+                offset = self.profile_rows.offset(number, size.columns, available)
+                if offset is None:
+                    return  # The original row is no longer safely addressable.
+
+                def fill_previous_row():
+                    # run_in_terminal parks the cursor at the start of the prompt.
+                    output = app.output
+                    output.cursor_up(offset)
+                    output.write_raw(text + "\r")
+                    output.cursor_down(offset)
+                    output.flush()
+
+                await run_in_terminal(fill_previous_row)
+
+        def watch_profiles():
+            if stats is not None and stats.pending:
+                get_app().create_background_task(stats.follow(self.db.conn, show_profile))
+
+        if shared_terminal:
+            @keys.add("c-l")
+            def clear(event):
+                self.profile_rows.anchors.clear()
+                event.app.renderer.clear()
 
         @keys.add("enter")
         def enter(event):
             buffer = event.current_buffer
-            # Keep Enter useful for editing when the cursor is inside the buffer.
-            if buffer.document.is_cursor_at_the_end and ready_to_run(
-                buffer.text, self.db.engine, backslash_escapes=self.db.backslash_escapes
-            ):
+            if ready_to_run(buffer.text, self.db.engine, backslash_escapes=self.db.backslash_escapes):
                 event.app.exit(result=buffer.text)
             else:
                 buffer.newline(copy_margin=not event.app.paste_mode())
@@ -288,7 +474,7 @@ class Runner:
             else:
                 event.current_buffer.delete()
 
-        lexer = {"sqlite": SqlLexer, "mysql": MySqlLexer, "postgres": PostgresLexer}[self.db.engine]
+        lexer = LEXERS[self.db.engine]
         depth = {"none": ColorDepth.DEPTH_1_BIT, "ansi": ColorDepth.DEPTH_4_BIT,
                  "truecolor": ColorDepth.DEPTH_24_BIT}[self.palette.depth]
         session = None
@@ -307,18 +493,35 @@ class Runner:
                 previous_scope = scope
             tx = self.db.transaction()
             prompt = f"{self.db.engine}:{safe_text(self.db.name)}{f' [{tx}]' if tx else ''}> "
+            slots = {}
+            if shared_terminal:
+                size = session.app.output.get_size()
+                if not self.profile_rows or self.profile_rows.size != size:
+                    self.profile_rows = ProfileRows(size)
+                slots = self.profile_rows.begin_prompt({item.number for item in stats.pending.values()})
             try:
-                value = session.prompt(FormattedText([("class:ui.header", prompt)]))
+                value = session.prompt(render_prompt, pre_run=watch_profiles)
             except EOFError:
                 return
             except KeyboardInterrupt:
+                if self.profile_rows:
+                    self.profile_rows.anchors.clear()
                 continue
+            if self.profile_rows:
+                info = session.app.layout.current_window.render_info
+                if info and self.profile_rows.size == session.app.output.get_size():
+                    self.profile_rows.submitted(slots, info.window_height)
+                else:
+                    self.profile_rows.anchors.clear()
             try:
                 if not self.execute(value, export, record=not self.options.no_history):
                     return
             except ScriptError:
                 raise
             except (KeyboardInterrupt, *USER_ERRORS) as exc:
+                if self.profile_rows:
+                    self.profile_rows.anchors.clear()
+                    self.profile_rows.current = None
                 error = "query cancelled" if cancelled(exc) else str(exc)
                 if self.db.disconnected:
                     raise ClientError(error + "; connection closed, statement outcome may be unknown") from None
@@ -356,7 +559,8 @@ def show_known_targets(my_cnf, diagnostics):
         return names
 
     failed = False
-    for heading, discover in (("MySQL profiles", mysql_names), ("PostgreSQL services", service_names)):
+    for heading, discover in (("MySQL profiles", mysql_names), ("PostgreSQL services", service_names),
+                              ("ClickHouse services", clickhouse_services)):
         print(f"{heading}:")
         try:
             names = discover()
@@ -367,7 +571,7 @@ def show_known_targets(my_cnf, diagnostics):
         else:
             for name in names or ["(none configured)"]:
                 print(f"  {safe_text(name)}")
-    print("\nConnect with sqlc NAME, sqlc --engine mysql NAME, or sqlc --service NAME.")
+    print("\nConnect with sqlc NAME, sqlc --engine ENGINE NAME, or sqlc --service NAME.")
     return int(failed)
 
 
@@ -386,7 +590,10 @@ def main(argv=None):
         if options.list_profiles or options.list_services:
             names = profile_names(read_profiles(options.my_cnf), require_host=True) if options.list_profiles else []
             if options.list_services:
-                names.extend(service_names())
+                if options.engine in (None, "postgres"):
+                    names.extend(service_names())
+                if options.engine in (None, "clickhouse"):
+                    names.extend(clickhouse_services())
             for name in names:
                 print(safe_text(name))
             return 0
@@ -402,7 +609,7 @@ def main(argv=None):
         target = resolve(options.target, options.engine, options.my_cnf,
                          create=options.create, overrides=overrides, service=options.service)
         if options.stats and target.engine == "sqlite":
-            raise ClientError("--stats is currently available only for MySQL and PostgreSQL")
+            raise ClientError("--stats is available only for MySQL, PostgreSQL and ClickHouse")
         if target.engine == "postgres":
             secrets.extend((target.location, os.environ.get("PGPASSWORD")))
             try:

@@ -1,6 +1,6 @@
 # sqlc
 
-An interactive client for SQLite, MySQL, and PostgreSQL 17+, with compact
+An interactive client for SQLite, MySQL, PostgreSQL 17+, and ClickHouse 26+, with compact
 ClickHouse-style tables and local SQL scripts and exports.
 
 ## Install and run
@@ -8,13 +8,15 @@ ClickHouse-style tables and local SQL scripts and exports.
 ```bash
 uv sync --locked                 # Creates the Python 3.13 environment in .venv
 uv run sqlc --help
-uv run sqlc                      # List configured MySQL profiles and PostgreSQL services
+uv run sqlc                      # List configured profiles and services
 uv run sqlc ./app.db             # Existing SQLite database, with or without a .db suffix
 uv run sqlc --create ./new.db    # Explicitly create a SQLite database
 uv run sqlc :memory:
 uv run sqlc 'postgresql:///analytics'
 uv run sqlc --service reporting  # A named service in ~/.pg_service.conf
 uv run sqlc 'mysql://user@db.example/shop'
+uv run sqlc 'clickhouse://localhost:8123/default'
+uv run sqlc warehouse --stats    # A named service in ~/.clickhouse_service.conf
 uv run sqlc nextcloud
 ```
 
@@ -81,16 +83,43 @@ including its system-wide defaults. libpq also handles `.pgpass` and
 Keep passwords in `.pgpass` rather than the service file. Use `--service reporting`
 if the name also matches a MySQL profile or file.
 
+### ClickHouse named services
+
+```ini
+# ~/.clickhouse_service.conf (chmod 600)
+[warehouse]
+host=db.example.com
+secure=true
+port=8443
+database=analytics
+user=reader
+password=your_password
+```
+
+Connect with `sqlc warehouse`. Use `sqlc --engine clickhouse warehouse` to
+resolve a name collision, and `sqlc --engine clickhouse --list-services` to
+list only ClickHouse names. `$CLICKHOUSE_SERVICE_FILE` selects another file.
+`--host`, `--port`, `--user` and `--database` override service settings.
+
+`clickhouse://` uses HTTP (default port 8123). Use `clickhouses://` or
+`secure=true` for verified HTTPS (default port 8443). HTTP sends credentials
+and SQL unencrypted. Use HTTPS outside trusted local networks. The client
+uses the HTTP interface, not the native TCP port. `USE`, `SET` and temporary
+tables share an HTTP session. Omit SQL `FORMAT` clauses: sqlc requests
+positional JSON rows for previews and local exports. Ctrl+C attempts to
+cancel the running query with `KILL QUERY`; it does not undo writes.
+
 ## Editor and result previews
 
-- At the end of the buffer, **Enter** runs SQL that ends in a semicolon
-  (trailing comments are fine). Otherwise it inserts a newline. **Alt+Enter**
+- **Enter** runs the entire buffer from any cursor position if the SQL ends
+  in a semicolon (trailing comments are fine). Otherwise it inserts a newline.
+  **Alt+Enter**
   runs the buffer without a semicolon or submits a client command. **Ctrl+C**
   clears the input or interrupts a running query. **Ctrl+D** exits on an empty
   prompt. See `\help`, `\quit`, and `\source FILE`.
 - **Up/Down** recall interactive history. Queries are saved separately for each
   SQLite file or network server/database/login, under `$XDG_STATE_HOME/sqlc/history`
-  (default `~/.local/state/sqlc/history`). MySQL `USE` switches the active history;
+  (default `~/.local/state/sqlc/history`). MySQL and ClickHouse `USE` switch the active history;
   each statement in a multiline buffer belongs to the database where it started.
   In-memory SQLite history lasts only for the session, and script contents are
   not recorded. Use `--no-history` to turn off recall and recording. Obvious
@@ -119,6 +148,53 @@ if the name also matches a MySQL profile or file.
   PostgreSQL transaction failed until `ROLLBACK`. If MySQL loses its socket
   during interruption, the client exits and does not reconnect or retry a
   statement whose outcome might be unknown.
+
+### ClickHouse statement statistics
+
+`sqlc warehouse --stats` appends server time, rows and bytes read or written,
+read throughput and reported memory usage (when available) to the elapsed-time line on
+stderr. The client reads `X-ClickHouse-Summary` without rerunning the query.
+With `--stats`, `wait_end_of_query=1` makes the
+server buffer results, potentially on disk, so the header covers the entire
+query. Leave `--stats` off to stream previews as soon as possible.
+
+In the interactive editor, the immediate summary has a query number. While
+the prompt is open, sqlc checks `system.query_log` in the background after
+about 8–10 seconds, allowing the server to flush logs naturally. It retries
+missing entries for up to 30 seconds from query completion. The follow-up
+fills a reserved row above the prompt without changing your input. A blank
+line separates the statistics from the prompt. If you run another query first,
+sqlc updates the earlier query's own row while it is still visible. It skips
+the update if the row has scrolled away, the terminal was resized, or the
+statistics would wrap over later output.
+
+```text
+✔ [query  #1] │ 100 row(s).   │ Elapsed: 0.008s. │ Read: 400 rows, 82.1 KiB           │ Server: 0.006s  68,600 rows/s        │ Memory: 9.1 MiB
+  [remote #1] │ Hosts: 2      │ Parts: 12/12     │ Granules: 4/102 (96.1% skipped)    │ Local CPU: 4.21 ms (0.42 avg cores)  │ Remote CPU: 11.47 ms
+
+clickhouse:analytics>
+```
+
+Batch runs (`--source` or piped SQL) print only the immediate summary.
+Exiting never waits for pending statistics. sqlc does not force any log flush.
+
+`Parts: 6/120` means ClickHouse selected 6 of 120 MergeTree
+data parts (`SelectedParts` versus `SelectedPartsTotal`). `Granules: 2/1,024 (99.8% skipped)` means
+ClickHouse selected 2 of 1,024 MergeTree granules (`SelectedMarks` versus
+`SelectedMarksTotal`). These are query-wide counts, not a per-index breakdown.
+`CPU: 250.00 ms (2.50 avg cores)` means 250 ms of CPU time across threads
+over 100 ms of wall time. This is average core usage, not a percentage of
+the server's capacity. The ratio is `OSCPUVirtualTimeMicroseconds / 1000 /
+query_duration_ms` and is omitted when the duration rounds down to zero.
+
+For Distributed tables, optionally set `cluster=my_cluster` in the ClickHouse
+service. This adds a batched `clusterAllReplicas` lookup for direct child
+queries with matching initial query IDs. Remote parts and granules fill in
+missing coordinator counters. When remote entries are available, `[remote #N]`
+replaces `[stats #N]`. `Local CPU` is coordinator time and `Remote CPU` is
+worker time, reported separately. Remote counts cover only hosts with visible log
+entries and may be partial. Missing permissions or unavailable counters omit
+the corresponding fields.
 
 ### MySQL statement statistics
 
@@ -195,6 +271,78 @@ true color and other terminals use the ANSI fallback. `NO_COLOR` and
 `--color never` disable styling (`--color always` explicitly forces it).
 Export files never get terminal styling.
 
+## Local imports and exports
+
+Use the same commands with SQLite, MySQL, PostgreSQL and ClickHouse. Put each
+command on its own line. In the editor, press **Alt+Enter** to run it.
+
+```text
+\import events FROM 'new events.csv'
+\export events TO events.csv.gz
+\export (SELECT id, name FROM events ORDER BY id) TO report.tsv
+\import analytics.events FROM events.jsonl
+```
+
+Files are **local to sqlc**, not the server. Relative paths start at the
+current directory, or the containing script's directory for `\source` and
+`--source`. Quote paths with spaces. Use double quotes for unusual table
+names, e.g. `\export main."order details" TO details.csv`.
+
+- Imports append to an **existing table** in the current session. CSV and
+  TSV require a header with distinct column names, in any order. An unquoted
+  empty field means SQL `NULL`; `""` means an empty string. `\export` quotes
+  non-null fields to preserve that distinction. Values are text and the
+  database handles conversion. Binary and complex types may need explicit
+  conversion; these files are not database backups.
+- JSON Lines (`.jsonl` or `.ndjson`) expects one object per line, with the
+  same keys on every line. All formats use UTF-8 and accept a `.gz` suffix.
+- Exports stream the full table or single query result without preview limits.
+  They never overwrite a file or publish a partial result. Do not combine
+  either command with `--output`.
+- SQLite uses a savepoint and PostgreSQL uses `COPY FROM STDIN`. MySQL uses
+  batched inserts and ClickHouse streams an HTTP insert. **MySQL and ClickHouse
+  can retain earlier rows after a failure or cancellation.** Check before
+  retrying. For transactional MySQL tables, use `BEGIN` and `COMMIT` or
+  `ROLLBACK` to control the import.
+
+### Transform rows during import
+
+Append a single `SELECT` to `\import`. Refer to file columns by name in
+`input`. The result column names determine which destination columns to
+populate, so give expressions an `AS` alias. Omitted columns follow the
+database's default and constraint rules, just as with a plain import.
+
+For example, given a ClickHouse CSV with `user_id`, `raw_time`, `label` and
+other fields you don't need:
+
+```text
+\import events FROM events.csv \
+  SELECT toUInt64(user_id) AS id, parseDateTimeBestEffort(raw_time) AS created_at, trim(label) AS name \
+  FROM input WHERE raw_time IS NOT NULL
+```
+
+Keep the command on one line or end each continued line with `\`. Without
+that marker, a following `SELECT` runs separately. Use the connected database's
+SQL dialect. For example, to convert Unix seconds in SQLite:
+
+```text
+\import events FROM events.csv SELECT datetime(ts, 'unixepoch') AS created_at FROM input
+```
+
+Input fields are text or SQL `NULL`; JSON strings are unquoted, and other
+non-null JSON values become JSON text. Progress counts **input rows**, before
+filtering or aggregation. Omit the `SELECT` to use the direct import path.
+
+- **ClickHouse** streams records over HTTP directly into `INSERT ... SELECT`
+  using `input()`, without a staging table. A zero-row `null()` query discovers
+  output names before upload. sqlc decompresses `.gz`, removes the UTF-8 BOM
+  and CSV/TSV header if present, and validates rows without reformatting them.
+  Reference `input` only once: the stream cannot be rewound. A late file or
+  conversion error can leave earlier rows inserted.
+- **SQLite, PostgreSQL and MySQL** load the full file into a temporary table
+  on the database server, then run `INSERT ... SELECT`. They require temporary
+  table privileges, CTE support and enough temporary storage.
+
 ## SQL scripts and client-side files
 
 ```bash
@@ -236,6 +384,7 @@ Live tests are skipped unless you point them at disposable databases:
 ```bash
 SQLC_TEST_PG_DSN='postgresql:///sqlc_test' \
 SQLC_TEST_PG_DUMP=/usr/lib/postgresql/17/bin/pg_dump \
+SQLC_TEST_CLICKHOUSE_URI='clickhouse://localhost:8123/default' \
 SQLC_TEST_MYSQL_URI='mysql://tester@localhost/sqlc_test?socket=/path/to/mysql.sock' \
 uv run --locked pytest -m integration
 ```
